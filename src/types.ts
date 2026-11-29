@@ -10,6 +10,8 @@ export interface StudentProfile {
   class_level: 9 | 10;
   roll_number: string;
   mobile: string;
+  address?: string;
+  photo_base64?: string;
   is_active?: number;
   created_at: string;
 }
@@ -174,12 +176,56 @@ export interface ExamResult {
   created_at: string;
 }
 
+export interface SchoolContactInfo {
+  hm_name: string;
+  hm_title: string;
+  hm_photo: string;
+  phone: string;
+  email: string;
+  address: string;
+  hours: string;
+}
+
+export interface AdministrationMember {
+  id: number;
+  name: string;
+  designation: string;
+  qualification: string;
+  phone: string;
+  photo_base64: string;
+  display_order: number;
+}
+
+export interface SchoolAchievement {
+  id: number;
+  title: string;
+  category: string;
+  year: string;
+  description: string;
+  photo_base64: string;
+  created_at: string;
+}
+
+export interface AiStudentMessage {
+  id: number;
+  student_id: number | null;
+  student_name: string;
+  class_name: string;
+  question: string;
+  ai_reply: string;
+  created_at: string;
+}
+
 export type PortalTab =
   | 'overview'
   | 'academics'
   | 'notices'
   | 'results'
+  | 'assistant'
   | 'messages'
+  | 'administration'
+  | 'achievements'
+  | 'contact'
   | 'gallery'
   | 'quiz'
   | 'teachers'

@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   Bell,
   BookOpen,
+  Bot,
+  Building2,
   Camera,
   ClipboardCheck,
   Globe,
@@ -13,8 +15,10 @@ import {
   Menu,
   MessageSquare,
   Phone,
+  PhoneCall,
   RotateCcw,
   Shield,
+  Trophy,
   X,
 } from 'lucide-react';
 import { createTranslator } from '../i18n';
@@ -107,17 +111,21 @@ export const AppShell: React.FC<AppShellProps> = ({
     { id: 'overview', label: t('navOverview'), icon: Home },
     { id: 'academics', label: t('navAcademics'), icon: BookOpen },
     { id: 'results', label: t('navResults'), icon: GraduationCap },
+    { id: 'assistant', label: t('navAssistant'), icon: Bot },
     { id: 'notices', label: t('navNotices'), icon: Bell },
     { id: 'messages', label: t('navMessages'), icon: MessageSquare },
+    { id: 'administration', label: t('navAdministration'), icon: Building2 },
+    { id: 'achievements', label: t('navAchievements'), icon: Trophy },
     { id: 'teachers', label: t('navTeachers'), icon: Phone },
     { id: 'gallery', label: t('navGallery'), icon: Images },
     { id: 'quiz', label: t('navQuiz'), icon: ClipboardCheck },
+    { id: 'contact', label: t('navContact'), icon: PhoneCall },
   ];
 
   if (user.role === 'student') {
     navItems.push({ id: 'idcard', label: t('navIdCard'), icon: IdCard });
   }
-  if (user.role === 'super_owner') {
+  if (isStaff) {
     navItems.push({ id: 'owner', label: t('navOwner'), icon: Shield });
   }
 

@@ -65,18 +65,29 @@ export const StudentIdCardTab: React.FC<StudentIdCardTabProps> = ({ user, lang, 
 
           <div className="p-6 space-y-5">
             <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-100">
-              <div>
+              <div className="min-w-0">
                 <p className="text-xs text-slate-500">{t('fullName')}</p>
-                <p className="font-display text-xl font-bold text-slate-900 mt-0.5">{student.full_name}</p>
+                <p className="font-display text-xl font-bold text-slate-900 mt-0.5 truncate">{student.full_name}</p>
+                {student.address && (
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">{student.address}</p>
+                )}
               </div>
-              <div className="w-14 h-14 rounded-2xl bg-blue-900 text-white font-display text-xl font-bold flex items-center justify-center shrink-0">
-                {student.full_name
-                  .split(' ')
-                  .map((p) => p[0])
-                  .slice(0, 2)
-                  .join('')
-                  .toUpperCase()}
-              </div>
+              {student.photo_base64 ? (
+                <img
+                  src={student.photo_base64}
+                  alt={student.full_name}
+                  className="w-16 h-16 rounded-2xl object-cover border-2 border-blue-900/20 shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-2xl bg-blue-900 text-white font-display text-xl font-bold flex items-center justify-center shrink-0">
+                  {student.full_name
+                    .split(' ')
+                    .map((p) => p[0])
+                    .slice(0, 2)
+                    .join('')
+                    .toUpperCase()}
+                </div>
+              )}
             </div>
 
             <dl className="grid grid-cols-2 gap-4 text-sm">

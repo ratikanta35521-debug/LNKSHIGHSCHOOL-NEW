@@ -5,6 +5,7 @@ import path from 'path';
 import crypto from 'crypto';
 import multer from 'multer';
 import * as webpush from 'web-push';
+import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { db, dbAll, dbGet, dbRun, getVapidPublicKey, initializeDatabase, UPLOAD_DIR } from './server/db.ts';
 import {
@@ -43,8 +44,34 @@ export interface AuthUser {
     class_level: 9 | 10;
     roll_number: string;
     mobile: string;
+    address?: string;
+    photo_base64?: string;
     created_at: string;
   };
+}
+
+function validatePhotoBase64(raw: unknown, maxLen = 550_000): string | null {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > maxLen) return null;
+  if (/^\/src\/assets\/images\/[a-zA-Z0-9._-]+$/.test(trimmed)) return trimmed;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function parseStrictClassLevel(rawLevel: unknown, rawClassName?: unknown): 9 | 10 | null {
+  if (rawLevel !== undefined && rawLevel !== null && rawLevel !== '') {
+    const n = Number(rawLevel);
+    if (n === 9 || n === 10) return n;
+  }
+  const s = String(rawClassName ?? rawLevel ?? '').trim().toLowerCase();
+  if (s === '9' || s === 'class 9' || s === 'class 9th' || s === 'ix') return 9;
+  if (s === '10' || s === 'class 10' || s === 'class 10th' || s === 'x') return 10;
+  return null;
 }
 
 interface AuthedRequest extends Request {
@@ -271,10 +298,12 @@ const requireAuth = asyncHandler(async (req: AuthedRequest, res: Response, next:
       class_level: 9 | 10;
       roll_number: string;
       mobile: string;
+      address: string;
+      photo_base64: string;
       is_active: number;
       created_at: string;
     }>(
-      `SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, is_active, created_at
+      `SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, address, photo_base64, is_active, created_at
        FROM students WHERE id = ?`,
       [session.subject_id]
     );
@@ -296,6 +325,8 @@ const requireAuth = asyncHandler(async (req: AuthedRequest, res: Response, next:
         class_level: student.class_level,
         roll_number: student.roll_number,
         mobile: student.mobile,
+        address: student.address || '',
+        photo_base64: student.photo_base64 || '',
         created_at: student.created_at,
       },
     };
@@ -325,22 +356,24 @@ function requireSuperOwner(req: AuthedRequest, res: Response, next: NextFunction
 // AUTHENTICATION ROUTES
 // ============================================================================
 
-// Student Registration (Boys & Girls — Class 9 & Class 10 strictly)
+// Student Registration (Boys & Girls — Class 9 & Class 10 strictly, with required Student Photo)
 app.post(
   '/api/auth/student/register',
   asyncHandler(async (req: Request, res: Response) => {
     const fullName = cleanText(req.body?.full_name, 100);
-    const gender = req.body?.gender;
-    const classLevel = Number(req.body?.class_level);
-    const rollNumber = cleanText(req.body?.roll_number, 30);
-    const mobile = cleanText(req.body?.mobile, 20).replace(/\s+/g, '');
+    const gender = req.body?.gender === 'Girl' ? 'Girl' : req.body?.gender === 'Boy' ? 'Boy' : null;
+    const classLevel = parseStrictClassLevel(req.body?.class_level, req.body?.class_name);
+    const rollNumber = cleanText(req.body?.roll_number ?? req.body?.roll_no, 30);
+    const mobile = cleanText(req.body?.mobile ?? req.body?.phone, 20).replace(/\s+/g, '');
+    const address = cleanText(req.body?.address, 250);
+    const photoBase64 = validatePhotoBase64(req.body?.photo_base64, 420_000);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     if (fullName.length < 2) {
       res.status(400).json({ error: 'Please enter a valid full name.' });
       return;
     }
-    if (gender !== 'Boy' && gender !== 'Girl') {
+    if (!gender) {
       res.status(400).json({ error: 'Gender must be Boy or Girl.' });
       return;
     }
@@ -356,6 +389,10 @@ app.post(
       res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
       return;
     }
+    if (photoBase64 === null || !photoBase64) {
+      res.status(400).json({ error: 'Student photo is required. Please capture a live camera photo or upload from gallery.' });
+      return;
+    }
     if (password.length < 6) {
       res.status(400).json({ error: 'Password must be at least 6 characters long.' });
       return;
@@ -367,15 +404,24 @@ app.post(
       return;
     }
 
+    const rollConflict = await dbGet<{ id: number }>(
+      'SELECT id FROM students WHERE class_level = ? AND LOWER(roll_number) = LOWER(?)',
+      [classLevel, rollNumber]
+    );
+    if (rollConflict) {
+      res.status(409).json({ error: `Roll Number ${rollNumber} in Class ${classLevel} is already registered. Please log in.` });
+      return;
+    }
+
     const now = new Date().toISOString();
     const suffix = crypto.randomInt(1000, 9999);
     const regCode = `LNKS-2026-C${classLevel}-${suffix}`;
     const passwordHash = hashPassword(password);
 
     const result = await dbRun(
-      `INSERT INTO students (reg_code, full_name, gender, class_level, roll_number, mobile, password_hash, is_active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-      [regCode, fullName, gender, classLevel, rollNumber, mobile, passwordHash, now]
+      `INSERT INTO students (reg_code, full_name, gender, class_level, roll_number, mobile, address, photo_base64, password_hash, is_active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      [regCode, fullName, gender, classLevel, rollNumber, mobile, address, photoBase64, passwordHash, now]
     );
 
     const studentId = result.lastInsertRowid;
@@ -397,6 +443,8 @@ app.post(
           class_level: classLevel,
           roll_number: rollNumber,
           mobile,
+          address,
+          photo_base64: photoBase64,
           created_at: now,
         },
       },
@@ -404,19 +452,21 @@ app.post(
   })
 );
 
-// Student Login (Mobile Number + Password)
+// Student Login (Supports Mobile + Password OR Registered Roll Number + Class 9/10 + Password)
 app.post(
   '/api/auth/student/login',
   asyncHandler(async (req: Request, res: Response) => {
-    const mobile = cleanText(req.body?.mobile, 20).replace(/\s+/g, '');
+    const mobile = cleanText(req.body?.mobile ?? req.body?.phone, 20).replace(/\s+/g, '');
+    const rollNumber = cleanText(req.body?.roll_number ?? req.body?.roll_no, 30);
+    const classLevel = parseStrictClassLevel(req.body?.class_level, req.body?.class_name);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!mobile || !password) {
-      res.status(400).json({ error: 'Mobile number and password are required.' });
+    if (!password) {
+      res.status(400).json({ error: 'Password is required.' });
       return;
     }
 
-    const student = await dbGet<{
+    type StudentLoginRow = {
       id: number;
       reg_code: string;
       full_name: string;
@@ -424,17 +474,34 @@ app.post(
       class_level: 9 | 10;
       roll_number: string;
       mobile: string;
+      address: string;
+      photo_base64: string;
       password_hash: string;
       is_active: number;
       created_at: string;
-    }>(
-      `SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, password_hash, is_active, created_at
-       FROM students WHERE mobile = ?`,
-      [mobile]
-    );
+    };
+
+    let student: StudentLoginRow | undefined;
+
+    if (rollNumber && (classLevel === 9 || classLevel === 10)) {
+      student = await dbGet<StudentLoginRow>(
+        `SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, address, photo_base64, password_hash, is_active, created_at
+         FROM students WHERE class_level = ? AND LOWER(roll_number) = LOWER(?)`,
+        [classLevel, rollNumber]
+      );
+    } else if (mobile) {
+      student = await dbGet<StudentLoginRow>(
+        `SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, address, photo_base64, password_hash, is_active, created_at
+         FROM students WHERE mobile = ?`,
+        [mobile]
+      );
+    } else {
+      res.status(400).json({ error: 'Enter your Mobile Number or Class + Roll Number along with Password.' });
+      return;
+    }
 
     if (!student || !verifyPassword(password, student.password_hash)) {
-      res.status(401).json({ error: 'Invalid mobile number or password.' });
+      res.status(401).json({ error: 'Invalid credentials. Please check your details and password.' });
       return;
     }
     if (!student.is_active) {
@@ -459,6 +526,8 @@ app.post(
           class_level: student.class_level,
           roll_number: student.roll_number,
           mobile: student.mobile,
+          address: student.address || '',
+          photo_base64: student.photo_base64 || '',
           created_at: student.created_at,
         },
       },
@@ -1528,6 +1597,504 @@ app.post(
     }
 
     res.status(201).json({ ok: true, imported, skipped });
+  })
+);
+
+// ============================================================================
+// CONTACT US — EDITABLE HEADMASTER PROFILE, PHONE & EMAIL (Turso `settings`)
+// ============================================================================
+async function getContactSettingsMap(): Promise<{
+  hm_name: string;
+  hm_title: string;
+  hm_photo: string;
+  phone: string;
+  email: string;
+  address: string;
+  hours: string;
+}> {
+  const rows = await dbAll<{ key: string; value: string }>(
+    `SELECT key, value FROM settings WHERE key IN (
+      'contact_hm_name', 'contact_hm_title', 'contact_hm_photo',
+      'contact_phone', 'contact_email', 'contact_address', 'contact_hours'
+    )`
+  );
+  const map: Record<string, string> = {};
+  for (const r of rows) map[r.key] = r.value;
+  return {
+    hm_name: map.contact_hm_name || 'Headmaster, L.N.K.S High School',
+    hm_title: map.contact_hm_title || 'Headmaster (HM)',
+    hm_photo: map.contact_hm_photo || '',
+    phone: map.contact_phone || '6784315008',
+    email: map.contact_email || 'lnkshighschool2015@gmail.com',
+    address: map.contact_address || 'L.N.K.S High School Campus, Odisha',
+    hours: map.contact_hours || 'Monday – Saturday · 10:00 AM – 4:00 PM',
+  };
+}
+
+app.get(
+  '/api/contact',
+  requireAuth,
+  asyncHandler(async (_req: AuthedRequest, res: Response) => {
+    const contact = await getContactSettingsMap();
+    res.json({ contact });
+  })
+);
+
+app.put(
+  '/api/contact',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const current = await getContactSettingsMap();
+    const hmName = cleanText(req.body?.hm_name, 120) || current.hm_name;
+    const hmTitle = cleanText(req.body?.hm_title, 120) || current.hm_title;
+    const phone = cleanText(req.body?.phone, 30);
+    const email = cleanText(req.body?.email, 150);
+    const address = cleanText(req.body?.address, 250) || current.address;
+    const hours = cleanText(req.body?.hours, 120) || current.hours;
+
+    if (!phone || !/^[0-9+\-\s()]{7,25}$/.test(phone)) {
+      res.status(400).json({ error: 'Please enter a valid school contact phone number.' });
+      return;
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid school email address.' });
+      return;
+    }
+
+    let hmPhoto = current.hm_photo;
+    if (req.body?.hm_photo !== undefined) {
+      const validated = validatePhotoBase64(req.body.hm_photo, 450_000);
+      if (validated === null) {
+        res.status(400).json({ error: 'HM Photo must be a valid PNG, JPG, or WEBP image (max ~350KB).' });
+        return;
+      }
+      hmPhoto = validated;
+    }
+
+    const pairs: Array<[string, string]> = [
+      ['contact_hm_name', hmName],
+      ['contact_hm_title', hmTitle],
+      ['contact_hm_photo', hmPhoto],
+      ['contact_phone', phone],
+      ['contact_email', email],
+      ['contact_address', address],
+      ['contact_hours', hours],
+    ];
+    for (const [k, v] of pairs) {
+      await dbRun(
+        `INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [k, v]
+      );
+    }
+
+    const updated = await getContactSettingsMap();
+    res.json({ contact: updated });
+  })
+);
+
+// ============================================================================
+// SCHOOL ADMINISTRATION & GOVERNING BODY (Turso `administration` table)
+// ============================================================================
+app.get(
+  '/api/administration',
+  requireAuth,
+  asyncHandler(async (_req: AuthedRequest, res: Response) => {
+    const members = await dbAll('SELECT * FROM administration ORDER BY display_order ASC, id ASC');
+    res.json({ members });
+  })
+);
+
+app.post(
+  '/api/administration',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const name = cleanText(req.body?.name, 120);
+    const designation = cleanText(req.body?.designation, 120);
+    const qualification = cleanText(req.body?.qualification, 140);
+    const phone = cleanText(req.body?.phone, 30);
+    const displayOrder = Number.isFinite(Number(req.body?.display_order)) ? Number(req.body?.display_order) : 0;
+    const photoBase64 = validatePhotoBase64(req.body?.photo_base64, 450_000);
+
+    if (name.length < 2 || designation.length < 2) {
+      res.status(400).json({ error: 'Member name and designation are required.' });
+      return;
+    }
+    if (photoBase64 === null) {
+      res.status(400).json({ error: 'Invalid photo format. Please upload JPG, PNG, or WEBP.' });
+      return;
+    }
+
+    const result = await dbRun(
+      `INSERT INTO administration (name, designation, qualification, phone, photo_base64, display_order)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [name, designation, qualification, phone, photoBase64, displayOrder]
+    );
+    const created = await dbGet('SELECT * FROM administration WHERE id = ?', [result.lastInsertRowid]);
+    res.status(201).json({ member: created });
+  })
+);
+
+app.put(
+  '/api/administration/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = await dbGet<{
+      id: number;
+      name: string;
+      designation: string;
+      qualification: string;
+      phone: string;
+      photo_base64: string;
+      display_order: number;
+    }>('SELECT * FROM administration WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Administration member not found.' });
+      return;
+    }
+
+    const name = cleanText(req.body?.name, 120) || existing.name;
+    const designation = cleanText(req.body?.designation, 120) || existing.designation;
+    const qualification =
+      req.body?.qualification !== undefined ? cleanText(req.body.qualification, 140) : existing.qualification;
+    const phone = req.body?.phone !== undefined ? cleanText(req.body.phone, 30) : existing.phone;
+    const displayOrder =
+      req.body?.display_order !== undefined && Number.isFinite(Number(req.body.display_order))
+        ? Number(req.body.display_order)
+        : existing.display_order;
+
+    let photoBase64 = existing.photo_base64;
+    if (req.body?.photo_base64 !== undefined) {
+      const validated = validatePhotoBase64(req.body.photo_base64, 450_000);
+      if (validated === null) {
+        res.status(400).json({ error: 'Invalid photo format.' });
+        return;
+      }
+      photoBase64 = validated;
+    }
+
+    await dbRun(
+      `UPDATE administration
+       SET name = ?, designation = ?, qualification = ?, phone = ?, photo_base64 = ?, display_order = ?
+       WHERE id = ?`,
+      [name, designation, qualification, phone, photoBase64, displayOrder, id]
+    );
+    const updated = await dbGet('SELECT * FROM administration WHERE id = ?', [id]);
+    res.json({ member: updated });
+  })
+);
+
+app.delete(
+  '/api/administration/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const del = await dbRun('DELETE FROM administration WHERE id = ?', [id]);
+    if (del.changes === 0) {
+      res.status(404).json({ error: 'Administration member not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  })
+);
+
+// ============================================================================
+// SCHOOL ACHIEVEMENTS & AWARDS (Turso `achievements` table)
+// ============================================================================
+app.get(
+  '/api/achievements',
+  requireAuth,
+  asyncHandler(async (_req: AuthedRequest, res: Response) => {
+    const achievements = await dbAll('SELECT * FROM achievements ORDER BY year DESC, id DESC');
+    res.json({ achievements });
+  })
+);
+
+app.post(
+  '/api/achievements',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const title = cleanText(req.body?.title, 180);
+    const category = cleanText(req.body?.category, 80) || 'School Award';
+    const year = cleanText(req.body?.year, 20) || String(new Date().getFullYear());
+    const description = cleanText(req.body?.description, 1500);
+    const photoBase64 = validatePhotoBase64(req.body?.photo_base64, 650_000);
+
+    if (title.length < 2 || description.length < 5) {
+      res.status(400).json({ error: 'Achievement title and description are required.' });
+      return;
+    }
+    if (photoBase64 === null) {
+      res.status(400).json({ error: 'Invalid photo format or file too large.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const result = await dbRun(
+      `INSERT INTO achievements (title, category, year, description, photo_base64, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [title, category, year, description, photoBase64, now]
+    );
+    const created = await dbGet('SELECT * FROM achievements WHERE id = ?', [result.lastInsertRowid]);
+    res.status(201).json({ achievement: created });
+  })
+);
+
+app.put(
+  '/api/achievements/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = await dbGet<{
+      id: number;
+      title: string;
+      category: string;
+      year: string;
+      description: string;
+      photo_base64: string;
+    }>('SELECT * FROM achievements WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Achievement not found.' });
+      return;
+    }
+
+    const title = cleanText(req.body?.title, 180) || existing.title;
+    const category = cleanText(req.body?.category, 80) || existing.category;
+    const year = cleanText(req.body?.year, 20) || existing.year;
+    const description = cleanText(req.body?.description, 1500) || existing.description;
+
+    let photoBase64 = existing.photo_base64;
+    if (req.body?.photo_base64 !== undefined) {
+      const validated = validatePhotoBase64(req.body.photo_base64, 650_000);
+      if (validated === null) {
+        res.status(400).json({ error: 'Invalid photo format or file too large.' });
+        return;
+      }
+      photoBase64 = validated;
+    }
+
+    await dbRun(
+      `UPDATE achievements
+       SET title = ?, category = ?, year = ?, description = ?, photo_base64 = ?
+       WHERE id = ?`,
+      [title, category, year, description, photoBase64, id]
+    );
+    const updated = await dbGet('SELECT * FROM achievements WHERE id = ?', [id]);
+    res.json({ achievement: updated });
+  })
+);
+
+app.delete(
+  '/api/achievements/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const del = await dbRun('DELETE FROM achievements WHERE id = ?', [id]);
+    if (del.changes === 0) {
+      res.status(404).json({ error: 'Achievement not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  })
+);
+
+// ============================================================================
+// STUDENT HELPDESK & AI STUDY ASSISTANT (Gemini API + Turso `student_messages`)
+// ============================================================================
+async function getAiAssistantConfig(): Promise<{ enabled: boolean; custom_instructions: string }> {
+  const rows = await dbAll<{ key: string; value: string }>(
+    `SELECT key, value FROM settings WHERE key IN ('ai_assistant_enabled', 'ai_custom_instructions')`
+  );
+  const map: Record<string, string> = {};
+  for (const r of rows) map[r.key] = r.value;
+  return {
+    enabled: map.ai_assistant_enabled !== 'false',
+    custom_instructions:
+      map.ai_custom_instructions ||
+      'You are the official AI Study Assistant for L.N.K.S High School (Class 9 & Class 10, BSE Odisha Board). Give clear, accurate, step-by-step explanations for Class 9 and Class 10 subjects in English or Odia.',
+  };
+}
+
+app.get(
+  '/api/ai-assistant/config',
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const cfg = await getAiAssistantConfig();
+    const isStaff = req.user!.role === 'super_owner' || req.user!.role === 'admin';
+    res.json({
+      enabled: cfg.enabled,
+      ...(isStaff ? { custom_instructions: cfg.custom_instructions } : {}),
+    });
+  })
+);
+
+app.put(
+  '/api/ai-assistant/config',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const current = await getAiAssistantConfig();
+    const enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : current.enabled;
+    const customInstructions =
+      req.body?.custom_instructions !== undefined
+        ? cleanText(req.body.custom_instructions, 2000) || current.custom_instructions
+        : current.custom_instructions;
+
+    await dbRun(
+      `INSERT INTO settings (key, value) VALUES ('ai_assistant_enabled', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [enabled ? 'true' : 'false']
+    );
+    await dbRun(
+      `INSERT INTO settings (key, value) VALUES ('ai_custom_instructions', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [customInstructions]
+    );
+
+    res.json({ enabled, custom_instructions: customInstructions });
+  })
+);
+
+app.get(
+  '/api/ai-assistant/messages',
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const isStaff = req.user!.role === 'super_owner' || req.user!.role === 'admin';
+    if (!isStaff) {
+      const rows = await dbAll(
+        'SELECT * FROM student_messages WHERE student_id = ? ORDER BY id DESC LIMIT 60',
+        [req.user!.id]
+      );
+      res.json({ messages: rows });
+      return;
+    }
+
+    const classFilter = cleanText(req.query.class_name, 30);
+    const search = cleanText(req.query.search, 100).toLowerCase();
+
+    let query = 'SELECT * FROM student_messages WHERE 1=1';
+    const params: Array<string | number> = [];
+    if (classFilter && classFilter !== 'all') {
+      query += ' AND class_name = ?';
+      params.push(classFilter);
+    }
+    if (search) {
+      query += ' AND (LOWER(student_name) LIKE ? OR LOWER(question) LIKE ? OR LOWER(ai_reply) LIKE ?)';
+      const p = `%${search}%`;
+      params.push(p, p, p);
+    }
+    query += ' ORDER BY id DESC LIMIT 200';
+    const rows = await dbAll(query, params);
+    res.json({ messages: rows });
+  })
+);
+
+app.post(
+  '/api/ai-assistant/ask',
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const question = cleanText(req.body?.question, 1500);
+    const subjectHint = cleanText(req.body?.subject, 80);
+    const languagePref = req.body?.lang === 'or' ? 'Odia (or bilingual Odia + English for key terms)' : 'English';
+
+    if (question.length < 2) {
+      res.status(400).json({ error: 'Please type a study question or school query.' });
+      return;
+    }
+
+    const cfg = await getAiAssistantConfig();
+    if (!cfg.enabled) {
+      res.status(503).json({
+        error: 'The AI Study Assistant is currently paused by the School Administration. Please ask your teachers in the Message Board.',
+      });
+      return;
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'AI Study Assistant requires GEMINI_API_KEY to be configured on the server.',
+      });
+      return;
+    }
+
+    const studentClass =
+      req.user!.role === 'student' && req.user!.student
+        ? `Class ${req.user!.student.class_level}`
+        : cleanText(req.body?.class_name, 30) || 'Class 10';
+    const studentName = req.user!.name;
+
+    const contactInfo = await getContactSettingsMap();
+    const systemInstruction = [
+      cfg.custom_instructions,
+      `School Context: L.N.K.S High School (Class 9 & Class 10, BSE Odisha). Official Office Phone: ${contactInfo.phone}, Email: ${contactInfo.email}, Office Hours: ${contactInfo.hours}.`,
+      `Student Profile: ${studentName} (${studentClass}). Preferred response language: ${languagePref}.`,
+      'Format answers clearly with numbered steps or short bullet points. Keep the tone polite, academic, and easy to read on a mobile phone.',
+    ].join('\n\n');
+
+    const promptText = subjectHint ? `[Subject: ${subjectHint}] ${question}` : question;
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    let aiReply = '';
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: promptText,
+        config: {
+          systemInstruction,
+        },
+      });
+      aiReply = (response.text || '').trim();
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'AI service temporarily unavailable';
+      res.status(502).json({ error: `AI Study Assistant could not respond right now: ${errMsg}` });
+      return;
+    }
+
+    if (!aiReply) {
+      res.status(502).json({ error: 'The AI Study Assistant returned an empty answer. Please try rephrasing your question.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const inserted = await dbRun(
+      `INSERT INTO student_messages (student_id, student_name, class_name, question, ai_reply, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [req.user!.role === 'student' ? req.user!.id : null, studentName, studentClass, question, aiReply, now]
+    );
+    const saved = await dbGet('SELECT * FROM student_messages WHERE id = ?', [inserted.lastInsertRowid]);
+    res.status(201).json({ message: saved });
+  })
+);
+
+app.delete(
+  '/api/ai-assistant/messages/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const del = await dbRun('DELETE FROM student_messages WHERE id = ?', [id]);
+    if (del.changes === 0) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    res.json({ ok: true });
   })
 );
 
@@ -2697,7 +3264,7 @@ app.get(
     const search = cleanText(req.query.search, 100).toLowerCase();
 
     let query =
-      'SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, is_active, created_at FROM students WHERE 1=1';
+      'SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, address, photo_base64, is_active, created_at FROM students WHERE 1=1';
     const params: Array<string | number> = [];
 
     if (gender) {
@@ -2709,14 +3276,31 @@ app.get(
       params.push(classLevel);
     }
     if (search) {
-      query += ' AND (LOWER(full_name) LIKE ? OR LOWER(roll_number) LIKE ? OR mobile LIKE ? OR LOWER(reg_code) LIKE ?)';
+      query += ' AND (LOWER(full_name) LIKE ? OR LOWER(roll_number) LIKE ? OR mobile LIKE ? OR LOWER(reg_code) LIKE ? OR LOWER(address) LIKE ?)';
       const pattern = `%${search}%`;
-      params.push(pattern, pattern, pattern, pattern);
+      params.push(pattern, pattern, pattern, pattern, pattern);
     }
     query += ' ORDER BY class_level ASC, CAST(roll_number AS INTEGER) ASC, created_at DESC';
 
     const students = await dbAll(query, params);
     res.json({ students });
+  })
+);
+
+// Allow both Owner & Admin to delete a registered student account
+app.delete(
+  '/api/students/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    await revokeSessionsFor('student', id);
+    const del = await dbRun('DELETE FROM students WHERE id = ?', [id]);
+    if (del.changes === 0) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    res.json({ ok: true });
   })
 );
 
@@ -2960,22 +3544,38 @@ app.get(
   requireAuth,
   requireSuperOwner,
   asyncHandler(async (_req: AuthedRequest, res: Response) => {
-    const [students, adminSlots, materials, notices, gallery, messages, messageReplies, quizQuestions, teachers, results] =
-      await Promise.all([
-        dbAll('SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, is_active, created_at FROM students'),
-        dbAll('SELECT slot_number, name, login_id, is_active, assigned_at, updated_at FROM admin_slots ORDER BY slot_number ASC'),
-        dbAll('SELECT * FROM materials'),
-        dbAll('SELECT * FROM notices'),
-        dbAll('SELECT * FROM gallery'),
-        dbAll('SELECT * FROM messages'),
-        dbAll('SELECT * FROM message_replies'),
-        dbAll('SELECT * FROM quiz_questions'),
-        dbAll('SELECT * FROM teachers'),
-        dbAll('SELECT * FROM results'),
-      ]);
+    const [
+      students,
+      adminSlots,
+      materials,
+      notices,
+      gallery,
+      messages,
+      messageReplies,
+      quizQuestions,
+      teachers,
+      results,
+      administration,
+      achievements,
+      studentMessages,
+    ] = await Promise.all([
+      dbAll('SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, address, is_active, created_at FROM students'),
+      dbAll('SELECT slot_number, name, login_id, is_active, assigned_at, updated_at FROM admin_slots ORDER BY slot_number ASC'),
+      dbAll('SELECT * FROM materials'),
+      dbAll('SELECT * FROM notices'),
+      dbAll('SELECT * FROM gallery'),
+      dbAll('SELECT * FROM messages'),
+      dbAll('SELECT * FROM message_replies'),
+      dbAll('SELECT * FROM quiz_questions'),
+      dbAll('SELECT * FROM teachers'),
+      dbAll('SELECT * FROM results'),
+      dbAll('SELECT * FROM administration'),
+      dbAll('SELECT * FROM achievements'),
+      dbAll('SELECT * FROM student_messages'),
+    ]);
 
     const backup = {
-      schema_version: '1.2',
+      schema_version: '1.3',
       school: 'L.N.K.S HIGH SCHOOL',
       exported_at: new Date().toISOString(),
       data: {
@@ -2989,6 +3589,9 @@ app.get(
         quiz_questions: quizQuestions,
         teachers,
         results,
+        administration,
+        achievements,
+        student_messages: studentMessages,
       },
     };
 

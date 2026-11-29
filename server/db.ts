@@ -179,6 +179,8 @@ const SCHEMA_STATEMENTS: string[] = [
     class_level INTEGER NOT NULL CHECK (class_level IN (9, 10)),
     roll_number TEXT NOT NULL,
     mobile TEXT NOT NULL UNIQUE,
+    address TEXT NOT NULL DEFAULT '',
+    photo_base64 TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
@@ -325,6 +327,33 @@ const SCHEMA_STATEMENTS: string[] = [
     status TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS administration (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    designation TEXT NOT NULL,
+    qualification TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    photo_base64 TEXT NOT NULL DEFAULT '',
+    display_order INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS achievements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    year TEXT NOT NULL,
+    description TEXT NOT NULL,
+    photo_base64 TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS student_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER,
+    student_name TEXT NOT NULL,
+    class_name TEXT NOT NULL,
+    question TEXT NOT NULL,
+    ai_reply TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
 ];
 
 export async function initializeDatabase(): Promise<void> {
@@ -332,6 +361,19 @@ export async function initializeDatabase(): Promise<void> {
 
   for (const stmt of SCHEMA_STATEMENTS) {
     await db.execute(stmt);
+  }
+
+  // Safe idempotent column migrations for existing Turso `students` tables
+  const studentColAlterations = [
+    "ALTER TABLE students ADD COLUMN address TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE students ADD COLUMN photo_base64 TEXT NOT NULL DEFAULT ''",
+  ];
+  for (const alterSql of studentColAlterations) {
+    try {
+      await db.execute(alterSql);
+    } catch {
+      // Column already exists
+    }
   }
 
   const now = new Date().toISOString();
@@ -934,6 +976,85 @@ export async function initializeDatabase(): Promise<void> {
         now,
       ]
     );
+  }
+
+  // 10. Seed Contact Us (Headmaster Profile, Phone, Email) & AI Study Assistant Defaults in Turso `settings`
+  const defaultSettings: Array<[string, string]> = [
+    ['contact_hm_name', 'Headmaster, L.N.K.S High School'],
+    ['contact_hm_title', 'Headmaster (HM)'],
+    ['contact_hm_photo', ''],
+    ['contact_phone', '6784315008'],
+    ['contact_email', 'lnkshighschool2015@gmail.com'],
+    ['contact_address', 'L.N.K.S High School Campus, Odisha'],
+    ['contact_hours', 'Monday – Saturday · 10:00 AM – 4:00 PM'],
+    ['ai_assistant_enabled', 'true'],
+    [
+      'ai_custom_instructions',
+      'You are the official AI Study Assistant for L.N.K.S High School (Class 9 & Class 10, BSE Odisha Board). Give clear, accurate, step-by-step explanations for Mathematics, Physical Science, Life Science, English, MIL Odia, Sanskrit, History & Political Science, and Geography. Support both English and Odia when students ask in Odia. Keep answers concise, encouraging, and helpful for Class 9 and Class 10 students.',
+    ],
+  ];
+  for (const [key, val] of defaultSettings) {
+    await dbRun('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', [key, val]);
+  }
+
+  // 11. Seed School Administration & Governing Body if empty
+  const adminMemberCount = await dbGet<{ c: number }>('SELECT COUNT(*) as c FROM administration');
+  if (!adminMemberCount || adminMemberCount.c === 0) {
+    const seedAdminMembers: Array<[string, string, string, string, number]> = [
+      ['Headmaster, L.N.K.S High School', 'Headmaster & Chief Administrator', 'M.A., B.Ed.', '6784315008', 1],
+      ['Senior Academic Coordinator', 'Assistant Headmaster', 'M.Sc., B.Ed.', '9437000002', 2],
+      ['President, School Management Committee', 'SMC President', 'Governing Body Leadership', '9437000003', 3],
+      ['Examination & Discipline In-Charge', 'Controller of Examinations', 'B.Sc., B.Ed.', '9437000004', 4],
+    ];
+    for (const m of seedAdminMembers) {
+      await dbRun(
+        `INSERT INTO administration (name, designation, qualification, phone, photo_base64, display_order)
+         VALUES (?, ?, ?, ?, '', ?)`,
+        [m[0], m[1], m[2], m[3], m[4]]
+      );
+    }
+  }
+
+  // 12. Seed School Achievements if empty
+  const achCount = await dbGet<{ c: number }>('SELECT COUNT(*) as c FROM achievements');
+  if (!achCount || achCount.c === 0) {
+    const seedAchievements: Array<[string, string, string, string, string]> = [
+      [
+        '100% Pass Record in BSE Odisha Matriculation Exam',
+        'Academic Toppers',
+        '2026',
+        'Class 10 students of L.N.K.S High School achieved a 100% pass rate with 14 students securing A1 and A2 grades in the Annual HSC Examination.',
+        '/src/assets/images/school_campus_hero_1795752362082.jpg',
+      ],
+      [
+        'District-Level Science Exhibition First Prize',
+        'Science & Innovation',
+        '2025',
+        'Our Class 9 & Class 10 science team won 1st place at the District Science & Environment Exhibition for their solar water purification prototype.',
+        '/src/assets/images/gallery_science_exhibition_1795752365344.jpg',
+      ],
+      [
+        'Inter-School Football & Athletics Championship Trophy',
+        'Sports Trophy',
+        '2025',
+        'L.N.K.S High School Boys and Girls teams clinched the Zonal Inter-School Championship Trophy in 400m relay, kabaddi, and football.',
+        '/src/assets/images/gallery_sports_tournament_1795752362598.jpg',
+      ],
+      [
+        'State Cultural & Odia Debate Honours',
+        'Cultural Award',
+        '2025',
+        'Recognized at the State Youth Cultural Festival for excellence in Odia patriotic drama, classical song, and elocution.',
+        '/src/assets/images/gallery_cultural_event_1795752366108.jpg',
+      ],
+    ];
+    for (const a of seedAchievements) {
+      await dbRun(
+        `INSERT INTO achievements (title, category, year, description, photo_base64, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [a[0], a[1], a[2], a[3], a[4], now]
+      );
+    }
   }
 
   console.log(

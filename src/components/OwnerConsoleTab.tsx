@@ -1,23 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   Database,
   Download,
   KeyRound,
+  MapPin,
+  MessageSquare,
   Pencil,
   Power,
+  Save,
   Search,
   Shield,
+  Sparkles,
   Trash2,
   Upload,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
-import { formatShortDate } from '../constants';
+import { formatDateTime, formatShortDate } from '../constants';
 import { createTranslator } from '../i18n';
 import { apiRequest, downloadAuthenticatedFile, setAuthToken } from '../lib/api';
-import { AdminSlot, AuthUser, Language, StudentProfile } from '../types';
+import { AdminSlot, AiStudentMessage, AuthUser, Language, StudentProfile } from '../types';
 
 interface OwnerConsoleTabProps {
   user: AuthUser;
@@ -33,9 +38,12 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
   onRefreshAll,
 }) => {
   const t = createTranslator(lang);
-  const [subTab, setSubTab] = useState<'admins' | 'students' | 'transfer' | 'backup'>('admins');
+  const isSuperOwner = user.role === 'super_owner';
+  const [subTab, setSubTab] = useState<'admins' | 'students' | 'ai_control' | 'transfer' | 'backup'>(
+    isSuperOwner ? 'admins' : 'students'
+  );
 
-  // 5 Admin Slots
+  // 5 Admin Slots (Super Owner only)
   const [slots, setSlots] = useState<AdminSlot[]>([]);
   const [editingSlot, setEditingSlot] = useState<AdminSlot | null>(null);
   const [adminName, setAdminName] = useState('');
@@ -43,7 +51,7 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
   const [adminPassword, setAdminPassword] = useState('');
   const [adminActive, setAdminActive] = useState(true);
 
-  // Students Directory
+  // Students Directory (Owner & Admin)
   const [students, setStudents] = useState<StudentProfile[]>([]);
   const [stuGender, setStuGender] = useState<'all' | 'Boy' | 'Girl'>('all');
   const [stuClass, setStuClass] = useState<'all' | 9 | 10>('all');
@@ -58,7 +66,16 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
   const [editStuActive, setEditStuActive] = useState(true);
   const [confirmDelStudent, setConfirmDelStudent] = useState<number | null>(null);
 
-  // Ownership Transfer
+  // Student Messages & AI Study Assistant Control (Owner & Admin)
+  const [aiEnabled, setAiEnabled] = useState(true);
+  const [aiInstructions, setAiInstructions] = useState('');
+  const [aiMessages, setAiMessages] = useState<AiStudentMessage[]>([]);
+  const [aiClassFilter, setAiClassFilter] = useState<'all' | 'Class 9' | 'Class 10'>('all');
+  const [aiSearch, setAiSearch] = useState('');
+  const [savingAiConfig, setSavingAiConfig] = useState(false);
+  const [confirmDelAiMsg, setConfirmDelAiMsg] = useState<number | null>(null);
+
+  // Ownership Transfer (Super Owner only)
   const [currentPassword, setCurrentPassword] = useState('');
   const [newOwnerName, setNewOwnerName] = useState(user.name);
   const [newOwnerId, setNewOwnerId] = useState(user.loginId || '');
@@ -67,7 +84,7 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
   const [confirmOwnerPassword, setConfirmOwnerPassword] = useState('');
   const [confirmTransfer, setConfirmTransfer] = useState(false);
 
-  // Backup & Restore
+  // Backup & Restore (Super Owner only)
   const [backupFile, setBackupFile] = useState<File | null>(null);
   const [restoreConfirm, setRestoreConfirm] = useState(false);
 
@@ -76,27 +93,50 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
 
   const loadOwnerData = async () => {
     try {
-      const [adminsRes, stuRes] = await Promise.all([
-        apiRequest<{ slots: AdminSlot[] }>('/api/owner/admins'),
+      const requests: [
+        Promise<{ slots: AdminSlot[] } | null>,
+        Promise<{ students: StudentProfile[] }>,
+        Promise<{ enabled: boolean; custom_instructions?: string }>,
+        Promise<{ messages: AiStudentMessage[] }>
+      ] = [
+        isSuperOwner ? apiRequest<{ slots: AdminSlot[] }>('/api/owner/admins') : Promise.resolve(null),
         apiRequest<{ students: StudentProfile[] }>('/api/students'),
-      ]);
-      setSlots(adminsRes.slots);
+        apiRequest<{ enabled: boolean; custom_instructions?: string }>('/api/ai-assistant/config'),
+        apiRequest<{ messages: AiStudentMessage[] }>('/api/ai-assistant/messages'),
+      ];
+      const [adminsRes, stuRes, aiCfgRes, aiMsgRes] = await Promise.all(requests);
+      if (adminsRes) setSlots(adminsRes.slots);
       setStudents(stuRes.students);
+      setAiEnabled(aiCfgRes.enabled);
+      if (typeof aiCfgRes.custom_instructions === 'string') {
+        setAiInstructions(aiCfgRes.custom_instructions);
+      }
+      setAiMessages(aiMsgRes.messages || []);
     } catch (err) {
-      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load owner data' });
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load dashboard data' });
     }
   };
 
   useEffect(() => {
     loadOwnerData();
-  }, []);
+  }, [isSuperOwner]);
 
   const filteredStudents = students.filter((s) => {
     if (stuGender !== 'all' && s.gender !== stuGender) return false;
     if (stuClass !== 'all' && s.class_level !== stuClass) return false;
     if (stuSearch.trim()) {
       const q = stuSearch.trim().toLowerCase();
-      const hay = `${s.full_name} ${s.roll_number} ${s.mobile} ${s.reg_code}`.toLowerCase();
+      const hay = `${s.full_name} ${s.roll_number} ${s.mobile} ${s.reg_code} ${s.address || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const filteredAiMessages = aiMessages.filter((m) => {
+    if (aiClassFilter !== 'all' && m.class_name !== aiClassFilter) return false;
+    if (aiSearch.trim()) {
+      const q = aiSearch.trim().toLowerCase();
+      const hay = `${m.student_name} ${m.class_name} ${m.question} ${m.ai_reply}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -206,11 +246,56 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
   };
 
   const handleDeleteStudent = async (id: number) => {
-    await apiRequest(`/api/owner/students/${id}`, { method: 'DELETE' });
-    setConfirmDelStudent(null);
-    await loadOwnerData();
-    await onRefreshAll();
-    setFeedback({ type: 'success', text: 'Student account deleted.' });
+    setFeedback(null);
+    try {
+      await apiRequest(`/api/students/${id}`, { method: 'DELETE' });
+      setConfirmDelStudent(null);
+      await loadOwnerData();
+      await onRefreshAll();
+      setFeedback({ type: 'success', text: 'Student account removed permanently.' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to delete student' });
+    }
+  };
+
+  // ---- AI Study Assistant Control Handlers ----
+  const handleSaveAiConfig = async (nextEnabled?: boolean) => {
+    setSavingAiConfig(true);
+    setFeedback(null);
+    const targetEnabled = nextEnabled !== undefined ? nextEnabled : aiEnabled;
+    try {
+      const res = await apiRequest<{ enabled: boolean; custom_instructions: string }>('/api/ai-assistant/config', {
+        method: 'PUT',
+        body: {
+          enabled: targetEnabled,
+          custom_instructions: aiInstructions.trim(),
+        },
+      });
+      setAiEnabled(res.enabled);
+      setAiInstructions(res.custom_instructions);
+      setFeedback({
+        type: 'success',
+        text: res.enabled
+          ? 'AI Study Assistant settings saved and active.'
+          : 'AI Study Assistant has been paused for students.',
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to save AI settings' });
+    } finally {
+      setSavingAiConfig(false);
+    }
+  };
+
+  const handleDeleteAiMessage = async (id: number) => {
+    setFeedback(null);
+    try {
+      await apiRequest(`/api/ai-assistant/messages/${id}`, { method: 'DELETE' });
+      setConfirmDelAiMsg(null);
+      setAiMessages((prev) => prev.filter((m) => m.id !== id));
+      setFeedback({ type: 'success', text: 'Student AI message deleted.' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to delete message' });
+    }
   };
 
   // ---- Ownership Transfer Handler ----
@@ -312,10 +397,16 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <p className="text-xs font-semibold text-amber-700">
-            {t('roleSuperOwner')} · {user.loginId} · {user.mobile}
+            {isSuperOwner
+              ? `${t('roleSuperOwner')} · ${user.loginId} · ${user.mobile}`
+              : `${t('roleAdmin')} · Slot ${user.slotNumber} · ${user.loginId}`}
           </p>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
-            {t('ownerDashboardTitle')}
+            {isSuperOwner
+              ? t('ownerDashboardTitle')
+              : lang === 'or'
+              ? 'ଆଡମିନ୍ ପରିଚାଳନା ଡ୍ୟାସବୋର୍ଡ'
+              : 'Admin Management Dashboard'}
           </h1>
         </div>
       </div>
@@ -324,10 +415,15 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {(
           [
-            { id: 'admins', label: t('tabAdminSlots'), icon: UserCheck },
-            { id: 'students', label: t('tabStudents'), icon: Users },
-            { id: 'transfer', label: t('tabTransfer'), icon: KeyRound },
-            { id: 'backup', label: t('tabBackup'), icon: Database },
+            ...(isSuperOwner ? [{ id: 'admins' as const, label: t('tabAdminSlots'), icon: UserCheck }] : []),
+            { id: 'students' as const, label: `${t('tabStudents')} (${students.length})`, icon: Users },
+            { id: 'ai_control' as const, label: t('tabAiControl'), icon: Bot },
+            ...(isSuperOwner
+              ? [
+                  { id: 'transfer' as const, label: t('tabTransfer'), icon: KeyRound },
+                  { id: 'backup' as const, label: t('tabBackup'), icon: Database },
+                ]
+              : []),
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -365,8 +461,8 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
         </div>
       )}
 
-      {/* 1. FIVE ADMIN SLOTS MANAGEMENT */}
-      {subTab === 'admins' && (
+      {/* 1. FIVE ADMIN SLOTS MANAGEMENT (Super Owner only) */}
+      {subTab === 'admins' && isSuperOwner && (
         <section className="space-y-4">
           <div className="rounded-2xl bg-white border border-slate-200 p-5">
             <h2 className="font-display text-base font-bold text-slate-900">
@@ -497,18 +593,20 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
                   type="text"
                   value={stuSearch}
                   onChange={(e) => setStuSearch(e.target.value)}
-                  placeholder="Name, roll, mobile..."
+                  placeholder="Name, roll, phone, address..."
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 pl-9 pr-3 text-xs"
                 />
               </div>
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                className="min-h-[40px] px-3.5 rounded-xl bg-blue-900 text-white text-xs font-semibold hover:bg-blue-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{t('exportCsv')}</span>
-              </button>
+              {isSuperOwner && (
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-blue-900 text-white text-xs font-semibold hover:bg-blue-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t('exportCsv')}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -518,9 +616,8 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
                   <tr>
                     <th className="py-3.5 px-4 font-semibold">Student</th>
-                    <th className="py-3.5 px-4 font-semibold">Gender</th>
                     <th className="py-3.5 px-4 font-semibold">Class &amp; Roll</th>
-                    <th className="py-3.5 px-4 font-semibold">Mobile</th>
+                    <th className="py-3.5 px-4 font-semibold">Phone &amp; Address</th>
                     <th className="py-3.5 px-4 font-semibold">Status</th>
                     <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
                   </tr>
@@ -528,7 +625,7 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      <td colSpan={5} className="py-10 text-center text-sm text-slate-500">
                         No registered students match the current filter.
                       </td>
                     </tr>
@@ -536,35 +633,66 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
                     filteredStudents.map((s) => (
                       <tr key={s.id} className="hover:bg-slate-50/70">
                         <td className="py-3.5 px-4">
-                          <p className="font-semibold text-slate-900">{s.full_name}</p>
-                          <p className="text-xs text-slate-500 font-mono-num">{s.reg_code}</p>
+                          <div className="flex items-center gap-3">
+                            {s.photo_base64 ? (
+                              <img
+                                src={s.photo_base64}
+                                alt={s.full_name}
+                                className="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 font-bold text-xs flex items-center justify-center shrink-0">
+                                {s.full_name
+                                  .split(' ')
+                                  .map((p) => p[0])
+                                  .join('')
+                                  .slice(0, 2)
+                                  .toUpperCase()}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 truncate">{s.full_name}</p>
+                              <p className="text-xs text-slate-500 font-mono-num">
+                                {s.gender} · {s.reg_code}
+                              </p>
+                            </div>
+                          </div>
                         </td>
-                        <td className="py-3.5 px-4 text-slate-700">{s.gender}</td>
-                        <td className="py-3.5 px-4 font-mono-num text-slate-800">
+                        <td className="py-3.5 px-4 font-mono-num text-slate-800 whitespace-nowrap">
                           Class {s.class_level} · Roll {s.roll_number}
                         </td>
-                        <td className="py-3.5 px-4 font-mono-num text-slate-800">{s.mobile}</td>
-                        <td className="py-3.5 px-4 text-xs font-semibold">
+                        <td className="py-3.5 px-4">
+                          <p className="font-mono-num text-slate-800">{s.mobile}</p>
+                          {s.address && (
+                            <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5 max-w-[220px] truncate">
+                              <MapPin className="w-3 h-3 shrink-0 text-slate-400" />
+                              <span className="truncate">{s.address}</span>
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs font-semibold whitespace-nowrap">
                           <span className={s.is_active ? 'text-emerald-700' : 'text-red-700'}>
                             {s.is_active ? 'Active' : 'Suspended'}
                           </span>
                         </td>
-                        <td className="py-3.5 px-4 text-right">
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditStudent(s)}
-                              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
-                              aria-label="Edit student"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
+                            {isSuperOwner && (
+                              <button
+                                type="button"
+                                onClick={() => openEditStudent(s)}
+                                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                aria-label="Edit student"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                            )}
                             {confirmDelStudent === s.id ? (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteStudent(s.id)}
-                                  className="min-h-[32px] px-2 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                                  className="min-h-[32px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
                                 >
                                   {t('delete')}
                                 </button>
@@ -580,10 +708,11 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDelStudent(s.id)}
-                                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                className="min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold cursor-pointer"
                                 aria-label="Delete student"
                               >
-                                <Trash2 className="w-4 h-4" />
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">{t('delete')}</span>
                               </button>
                             )}
                           </div>
@@ -598,8 +727,180 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
         </section>
       )}
 
-      {/* 3. SELL / TRANSFER OWNERSHIP SETTINGS */}
-      {subTab === 'transfer' && (
+      {/* 2B. STUDENT MESSAGES & AI STUDY ASSISTANT CONTROL (Owner & Admin) */}
+      {subTab === 'ai_control' && (
+        <section className="space-y-5">
+          {/* AI Toggle & Custom School Instructions */}
+          <div className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-950 text-amber-300 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    {lang === 'or' ? 'AI ଅଧ୍ୟୟନ ସହାୟକ ନିୟନ୍ତ୍ରଣ' : 'AI Study Assistant Controls'}
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                    {lang === 'or'
+                      ? 'ଛାତ୍ରଛାତ୍ରୀଙ୍କ ପାଇଁ AI ଟ୍ୟୁଟର୍ ଚାଲୁ/ବନ୍ଦ କରନ୍ତୁ ଏବଂ ବିଦ୍ୟାଳୟର ନିଜସ୍ୱ ନିର୍ଦ୍ଦେଶାବଳୀ ସେଟ୍ କରନ୍ତୁ।'
+                      : 'Enable or pause the Gemini AI Tutor for Class 9 & Class 10 students and customize the school-specific instructions saved in Turso.'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingAiConfig}
+                onClick={() => handleSaveAiConfig(!aiEnabled)}
+                className={`min-h-[42px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 shrink-0 transition-colors cursor-pointer ${
+                  aiEnabled
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
+                }`}
+              >
+                <Power className="w-4 h-4" />
+                <span>{aiEnabled ? 'AI Assistant: ON' : 'AI Assistant: OFF'}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                {lang === 'or'
+                  ? 'ବିଦ୍ୟାଳୟ AI ନିର୍ଦ୍ଦେଶାବଳୀ (Custom School Instructions)'
+                  : 'Custom School Instructions & Curriculum Guidelines'}
+              </label>
+              <textarea
+                rows={4}
+                value={aiInstructions}
+                onChange={(e) => setAiInstructions(e.target.value)}
+                placeholder="Instructions guiding how the AI Study Assistant helps L.N.K.S High School Class 9 & Class 10 students..."
+                className="w-full rounded-xl border border-slate-300 p-3.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={savingAiConfig}
+                  onClick={() => handleSaveAiConfig()}
+                  className="min-h-[42px] px-5 rounded-xl bg-blue-900 text-white text-xs sm:text-sm font-semibold hover:bg-blue-800 disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{savingAiConfig ? t('loading') : t('save')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Student AI Chat Logs Moderation */}
+          <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-blue-900" />
+                  <span>
+                    {lang === 'or' ? 'ଛାତ୍ରଛାତ୍ରୀ AI ପ୍ରଶ୍ନ ଓ ଉତ୍ତର ଲଗ୍' : 'Student Questions & AI Replies'} (
+                    {filteredAiMessages.length})
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Review all questions asked by Class 9 &amp; 10 students and remove inappropriate entries.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                  {(['all', 'Class 9', 'Class 10'] as const).map((cls) => (
+                    <button
+                      key={cls}
+                      type="button"
+                      onClick={() => setAiClassFilter(cls)}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                        aiClassFilter === cls ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      {cls === 'all' ? t('allClasses') : cls}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative flex-1 sm:w-52">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={aiSearch}
+                    onChange={(e) => setAiSearch(e.target.value)}
+                    placeholder="Search student or question..."
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 pl-9 pr-3 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {filteredAiMessages.length === 0 ? (
+              <p className="py-10 text-center text-sm text-slate-500">
+                No student AI conversations found for the selected filter.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {filteredAiMessages.map((msg) => (
+                  <article key={msg.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-slate-900">{msg.student_name}</span>
+                        <span className="font-mono-num text-blue-900 font-semibold">{msg.class_name}</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-mono-num text-slate-500">{formatDateTime(msg.created_at)}</span>
+                      </div>
+
+                      {confirmDelAiMsg === msg.id ? (
+                        <div className="inline-flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAiMessage(msg.id)}
+                            className="min-h-[30px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {t('delete')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelAiMsg(null)}
+                            className="min-h-[30px] px-2 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            {t('cancel')}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelAiMsg(msg.id)}
+                          className="min-h-[32px] px-2.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('delete')}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg bg-white border border-slate-200 px-3.5 py-2.5">
+                      <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Student Question</p>
+                      <p className="text-sm text-slate-900 mt-1 whitespace-pre-wrap">{msg.question}</p>
+                    </div>
+
+                    <div className="rounded-lg bg-blue-50/60 border border-blue-100 px-3.5 py-2.5">
+                      <p className="text-[11px] font-bold text-blue-900 uppercase tracking-wide">AI Study Reply</p>
+                      <p className="text-xs sm:text-sm text-slate-800 mt-1 whitespace-pre-wrap leading-relaxed">
+                        {msg.ai_reply}
+                      </p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* 3. SELL / TRANSFER OWNERSHIP SETTINGS (Super Owner only) */}
+      {subTab === 'transfer' && isSuperOwner && (
         <section className="max-w-2xl rounded-2xl bg-white border border-slate-200 p-6 space-y-5">
           <div className="flex items-start gap-3 pb-4 border-b border-slate-100">
             <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
@@ -718,8 +1019,8 @@ export const OwnerConsoleTab: React.FC<OwnerConsoleTabProps> = ({
         </section>
       )}
 
-      {/* 4. FULL BACKUP & RESTORE */}
-      {subTab === 'backup' && (
+      {/* 4. FULL BACKUP & RESTORE (Super Owner only) */}
+      {subTab === 'backup' && isSuperOwner && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
             <h2 className="font-display text-base font-bold text-slate-900">Export Portal Data</h2>

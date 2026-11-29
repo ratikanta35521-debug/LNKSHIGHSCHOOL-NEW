@@ -3,6 +3,8 @@ import {
   ArrowRight,
   BookOpen,
   Bell,
+  Bot,
+  Building2,
   MessageSquare,
   Images,
   ClipboardCheck,
@@ -10,7 +12,9 @@ import {
   Shield,
   FileText,
   Phone,
+  PhoneCall,
   GraduationCap,
+  Trophy,
 } from 'lucide-react';
 import { ASSETS, formatShortDate, getSubjectLabel } from '../constants';
 import { createTranslator } from '../i18n';
@@ -87,8 +91,16 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('academics')}
+              onClick={() => onNavigate('assistant')}
               className="min-h-[44px] px-4 py-2 rounded-xl bg-white text-blue-950 text-sm font-semibold hover:bg-slate-100 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Bot className="w-4 h-4" />
+              <span>{t('navAssistant')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('academics')}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-900/90 border border-white/25 text-white text-sm font-semibold hover:bg-blue-800 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <BookOpen className="w-4 h-4" />
               <span>{t('navAcademics')}</span>
@@ -104,7 +116,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 <span>{t('navIdCard')}</span>
               </button>
             )}
-            {user.role === 'super_owner' && (
+            {isStaff && (
               <button
                 type="button"
                 onClick={() => onNavigate('owner')}
@@ -177,9 +189,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       </section>
 
       {/* Quick Action Shortcuts */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {[
+          { tab: 'assistant' as PortalTab, icon: Bot, label: t('navAssistant'), count: lang === 'or' ? 'AI ସହାୟକ' : '24×7 AI Help' },
           { tab: 'results' as PortalTab, icon: GraduationCap, label: t('navResults'), count: lang === 'or' ? 'ମାର୍କସିଟ୍' : 'Marksheet' },
+          { tab: 'administration' as PortalTab, icon: Building2, label: t('navAdministration'), count: lang === 'or' ? 'ନେତୃତ୍ୱ' : 'Leadership' },
+          { tab: 'achievements' as PortalTab, icon: Trophy, label: t('navAchievements'), count: lang === 'or' ? 'ପୁରସ୍କାର' : 'Awards' },
+          { tab: 'contact' as PortalTab, icon: PhoneCall, label: t('navContact'), count: '6784315008' },
           { tab: 'notices' as PortalTab, icon: Bell, label: t('navNotices'), count: summary?.noticesCount ?? 0 },
           { tab: 'messages' as PortalTab, icon: MessageSquare, label: t('navMessages'), count: summary?.messagesCount ?? 0 },
           { tab: 'teachers' as PortalTab, icon: Phone, label: t('navTeachers'), count: teachersCount },
@@ -200,7 +216,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900 truncate">{item.label}</p>
-                  <p className="text-xs text-slate-500 font-mono-num">{item.count}</p>
+                  <p className="text-xs text-slate-500 font-mono-num truncate">{item.count}</p>
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AcademicsTab } from './components/AcademicsTab';
+import { AchievementsTab } from './components/AchievementsTab';
+import { AdministrationTab } from './components/AdministrationTab';
+import { AiAssistantTab } from './components/AiAssistantTab';
 import { AppShell } from './components/AppShell';
 import { AuthGate } from './components/AuthGate';
+import { ContactTab } from './components/ContactTab';
 import { GalleryTab } from './components/GalleryTab';
 import { MessagesTab } from './components/MessagesTab';
 import { NoticesTab } from './components/NoticesTab';
@@ -54,10 +58,14 @@ export default function App() {
         'academics',
         'notices',
         'results',
+        'assistant',
         'messages',
+        'administration',
+        'achievements',
         'gallery',
         'quiz',
         'teachers',
+        'contact',
         'idcard',
         'owner',
       ];
@@ -315,6 +323,10 @@ export default function App() {
               <ResultsTab user={user} lang={lang} logoUrl={logoUrl} />
             )}
 
+            {activeTab === 'assistant' && (
+              <AiAssistantTab user={user} lang={lang} onNavigate={setActiveTab} />
+            )}
+
             {activeTab === 'messages' && (
               <MessagesTab
                 user={user}
@@ -322,6 +334,14 @@ export default function App() {
                 messages={messages}
                 onRefresh={refreshPortalData}
               />
+            )}
+
+            {activeTab === 'administration' && (
+              <AdministrationTab user={user} lang={lang} />
+            )}
+
+            {activeTab === 'achievements' && (
+              <AchievementsTab user={user} lang={lang} />
             )}
 
             {activeTab === 'teachers' && (
@@ -352,11 +372,15 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'contact' && (
+              <ContactTab user={user} lang={lang} logoUrl={logoUrl} />
+            )}
+
             {activeTab === 'idcard' && user.role === 'student' && (
               <StudentIdCardTab user={user} lang={lang} logoUrl={logoUrl} />
             )}
 
-            {activeTab === 'owner' && user.role === 'super_owner' && (
+            {activeTab === 'owner' && (user.role === 'super_owner' || user.role === 'admin') && (
               <OwnerConsoleTab
                 user={user}
                 lang={lang}

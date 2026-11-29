@@ -1,8 +1,22 @@
-import React, { useState } from 'react';
-import { Eye, EyeOff, Globe, Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Globe,
+  Image as ImageIcon,
+  Lock,
+  LogIn,
+  RefreshCw,
+  ShieldCheck,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import { ASSETS } from '../constants';
 import { createTranslator } from '../i18n';
 import { apiRequest, saveCachedUserProfile, setAuthToken } from '../lib/api';
+import { captureVideoFrameToBase64, compressImageFileToBase64 } from '../lib/imageUtils';
 import { AuthUser, Language } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -19,18 +33,29 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
   const [studentMode, setStudentMode] = useState<'login' | 'register'>('login');
   const [staffMode, setStaffMode] = useState<'login' | 'register'>('login');
 
-  // Student Login state
+  // Student Login state (supports Mobile+Password OR Roll No+Class+Password)
+  const [studentLoginBy, setStudentLoginBy] = useState<'mobile' | 'roll'>('mobile');
   const [studentMobile, setStudentMobile] = useState('');
+  const [studentLoginClass, setStudentLoginClass] = useState<'Class 9' | 'Class 10'>('Class 10');
+  const [studentLoginRoll, setStudentLoginRoll] = useState('');
   const [studentPassword, setStudentPassword] = useState('');
 
-  // Student Registration state
+  // Student Registration state (Class 9 & Class 10 strictly + required photo)
   const [regName, setRegName] = useState('');
   const [regGender, setRegGender] = useState<'Boy' | 'Girl'>('Boy');
-  const [regClass, setRegClass] = useState<9 | 10>(10);
+  const [regClass, setRegClass] = useState<'Class 9' | 'Class 10'>('Class 10');
   const [regRoll, setRegRoll] = useState('');
   const [regMobile, setRegMobile] = useState('');
+  const [regAddress, setRegAddress] = useState('');
+  const [regPhoto, setRegPhoto] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
+
+  // Live Camera state
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
 
   // Staff (Owner / Admin) Login state
   const [staffId, setStaffId] = useState('');
@@ -47,7 +72,83 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraOpen(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (cameraOpen && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [cameraOpen]);
+
+  const startLiveCamera = async () => {
+    setCameraError(null);
+    setError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError(
+        lang === 'or'
+          ? 'ଏହି ବ୍ରାଉଜରରେ ଲାଇଭ୍ କ୍ୟାମେରା ଉପଲବ୍ଧ ନାହିଁ। ଦୟାକରି ଗ୍ୟାଲେରୀରୁ ଫଟୋ ଅପଲୋଡ୍ କରନ୍ତୁ।'
+          : 'Live camera is not available in this browser. Please use Gallery Upload below.'
+      );
+      return;
+    }
+    try {
+      stopCamera();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+    } catch {
+      setCameraError(
+        lang === 'or'
+          ? 'କ୍ୟାମେରା ଅନୁମତି ମିଳିଲା ନାହିଁ। ଦୟାକରି କ୍ୟାମେରା ଅନୁମତି ଦିଅନ୍ତୁ କିମ୍ବା ଗ୍ୟାଲେରୀରୁ ଫଟୋ ବାଛନ୍ତୁ।'
+          : 'Camera access was denied or unavailable. Allow camera permission or upload from Gallery.'
+      );
+    }
+  };
+
+  const handleCaptureSelfie = () => {
+    if (!videoRef.current) return;
+    try {
+      const dataUrl = captureVideoFrameToBase64(videoRef.current, 250, 0.82);
+      setRegPhoto(dataUrl);
+      stopCamera();
+    } catch (err) {
+      setCameraError(err instanceof Error ? err.message : 'Could not capture photo');
+    }
+  };
+
+  const handleGalleryPhotoSelect = async (file: File | null) => {
+    if (!file) return;
+    setCameraError(null);
+    setError(null);
+    stopCamera();
+    try {
+      const compressed = await compressImageFileToBase64(file, 250, 250, 0.82);
+      setRegPhoto(compressed);
+    } catch (err) {
+      setCameraError(err instanceof Error ? err.message : 'Could not compress image');
+    }
+  };
+
   const finishAuth = (token: string, user: AuthUser) => {
+    stopCamera();
     setAuthToken(token);
     saveCachedUserProfile(user);
     onAuthenticated(user);
@@ -58,9 +159,20 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
     setError(null);
     setLoading(true);
     try {
+      const body =
+        studentLoginBy === 'roll'
+          ? {
+              class_name: studentLoginClass,
+              roll_no: studentLoginRoll.trim(),
+              password: studentPassword,
+            }
+          : {
+              mobile: studentMobile.trim(),
+              password: studentPassword,
+            };
       const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/student/login', {
         method: 'POST',
-        body: { mobile: studentMobile.trim(), password: studentPassword },
+        body,
         skipUnauthorizedHandler: true,
       });
       finishAuth(res.token, res.user);
@@ -74,6 +186,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
   const handleStudentRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!regPhoto) {
+      setError(
+        lang === 'or'
+          ? 'ପଞ୍ଜୀକରଣ ପାଇଁ ଛାତ୍ର/ଛାତ୍ରୀଙ୍କ ଫଟୋ ବାଧ୍ୟତାମୂଳକ। ଦୟାକରି କ୍ୟାମେରାରେ ଫଟୋ ଉଠାନ୍ତୁ କିମ୍ବା ଗ୍ୟାଲେରୀରୁ ବାଛନ୍ତୁ।'
+          : 'Student photo is required. Please capture a live camera photo or upload one from your gallery.'
+      );
+      return;
+    }
     if (regPassword !== regConfirm) {
       setError(lang === 'or' ? 'ପାସୱାର୍ଡ ଦୁଇଟି ସମାନ ନୁହେଁ।' : 'Passwords do not match.');
       return;
@@ -85,9 +205,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
         body: {
           full_name: regName.trim(),
           gender: regGender,
-          class_level: regClass,
+          class_name: regClass,
+          class_level: regClass === 'Class 9' ? 9 : 10,
           roll_number: regRoll.trim(),
           mobile: regMobile.trim(),
+          address: regAddress.trim(),
+          photo_base64: regPhoto,
           password: regPassword,
         },
         skipUnauthorizedHandler: true,
@@ -302,22 +425,81 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
                 </div>
 
                 {studentMode === 'login' ? (
-                  <form onSubmit={handleStudentLogin} className="mt-6 space-y-4">
-                    <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                        {t('mobileNumber')}
-                      </label>
-                      <input
-                        type="tel"
-                        inputMode="numeric"
-                        maxLength={10}
-                        required
-                        value={studentMobile}
-                        onChange={(e) => setStudentMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                        placeholder="9876543210"
-                        className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
-                      />
+                  <form onSubmit={handleStudentLogin} className="mt-5 space-y-4">
+                    {/* Login Method Switcher: Mobile OR Roll No + Class */}
+                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudentLoginBy('mobile');
+                          setError(null);
+                        }}
+                        className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                          studentLoginBy === 'mobile' ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        {lang === 'or' ? 'ମୋବାଇଲ୍ ନମ୍ବର' : 'Mobile Number'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudentLoginBy('roll');
+                          setError(null);
+                        }}
+                        className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                          studentLoginBy === 'roll' ? 'bg-white text-blue-950 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        {lang === 'or' ? 'ରୋଲ୍ ନମ୍ବର ଓ ଶ୍ରେଣୀ' : 'Roll No & Class'}
+                      </button>
                     </div>
+
+                    {studentLoginBy === 'mobile' ? (
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                          {t('mobileNumber')}
+                        </label>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          maxLength={10}
+                          required
+                          value={studentMobile}
+                          onChange={(e) => setStudentMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                          placeholder="9876543210"
+                          className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-mono-num text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                            {t('classLabel')}
+                          </label>
+                          <select
+                            value={studentLoginClass}
+                            onChange={(e) => setStudentLoginClass(e.target.value as 'Class 9' | 'Class 10')}
+                            className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-blue-900 focus:outline-none"
+                          >
+                            <option value="Class 9">Class 9</option>
+                            <option value="Class 10">Class 10</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                            {t('rollNumber')}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={studentLoginRoll}
+                            onChange={(e) => setStudentLoginRoll(e.target.value)}
+                            placeholder="e.g., 101"
+                            className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-mono-num text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
+                          />
+                        </div>
+                      </div>
+                    )}
 
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1.5">
@@ -368,6 +550,89 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
                   </form>
                 ) : (
                   <form onSubmit={handleStudentRegister} className="mt-5 space-y-3.5">
+                    {/* REQUIRED LIVE CAMERA / GALLERY STUDENT PHOTO */}
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-800">
+                          {t('studentPhotoLabel')} <span className="text-red-600">*</span>
+                        </label>
+                        {regPhoto && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {lang === 'or' ? 'ଫଟୋ ପ୍ରସ୍ତୁତ' : 'Photo Ready (250px)'}
+                          </span>
+                        )}
+                      </div>
+
+                      {cameraOpen ? (
+                        <div className="space-y-2.5">
+                          <div className="relative mx-auto w-48 h-48 rounded-2xl overflow-hidden bg-slate-900 border-2 border-blue-900">
+                            <video
+                              ref={videoRef}
+                              autoPlay
+                              playsInline
+                              muted
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="flex items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleCaptureSelfie}
+                              className="min-h-[40px] px-4 rounded-xl bg-blue-900 text-white text-xs font-semibold hover:bg-blue-800 inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Camera className="w-4 h-4" />
+                              <span>{lang === 'or' ? 'ଫଟୋ ଉଠାନ୍ତୁ' : 'Capture Photo'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={stopCamera}
+                              className="min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                              <span>{t('cancel')}</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-3.5">
+                          <div className="w-16 h-16 rounded-2xl overflow-hidden border-2 border-dashed border-slate-300 bg-white flex items-center justify-center shrink-0">
+                            {regPhoto ? (
+                              <img
+                                src={regPhoto}
+                                alt="Student preview"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Camera className="w-6 h-6 text-slate-400" />
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-2 flex-1">
+                            <button
+                              type="button"
+                              onClick={startLiveCamera}
+                              className="min-h-[40px] px-3.5 rounded-xl bg-blue-900 text-white text-xs font-semibold hover:bg-blue-800 inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              {regPhoto ? <RefreshCw className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+                              <span>{lang === 'or' ? 'ଲାଇଭ୍ କ୍ୟାମେରା' : 'Live Camera'}</span>
+                            </button>
+                            <label className="min-h-[40px] px-3.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer">
+                              <ImageIcon className="w-3.5 h-3.5 text-blue-900" />
+                              <span>{lang === 'or' ? 'ଗ୍ୟାଲେରୀ ଅପଲୋଡ୍' : 'Gallery Upload'}</span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="hidden"
+                                onChange={(e) => handleGalleryPhotoSelect(e.target.files?.[0] || null)}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {cameraError && <p className="text-xs text-amber-800">{cameraError}</p>}
+                    </div>
+
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
                         {t('fullName')}
@@ -385,13 +650,28 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">
+                          {t('classLabel')} (Class 9 &amp; 10 Only)
+                        </label>
+                        <select
+                          required
+                          value={regClass}
+                          onChange={(e) => setRegClass(e.target.value as 'Class 9' | 'Class 10')}
+                          className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-900 focus:border-blue-900 focus:outline-none"
+                        >
+                          <option value="Class 9">Class 9</option>
+                          <option value="Class 10">Class 10</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
                           {t('gender')}
                         </label>
                         <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
                           <button
                             type="button"
                             onClick={() => setRegGender('Boy')}
-                            className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                            className={`min-h-[36px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                               regGender === 'Boy' ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
                             }`}
                           >
@@ -400,37 +680,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
                           <button
                             type="button"
                             onClick={() => setRegGender('Girl')}
-                            className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                            className={`min-h-[36px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                               regGender === 'Girl' ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
                             }`}
                           >
                             {t('girl')}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">
-                          {t('classLabel')}
-                        </label>
-                        <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
-                          <button
-                            type="button"
-                            onClick={() => setRegClass(9)}
-                            className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                              regClass === 9 ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
-                            }`}
-                          >
-                            {lang === 'or' ? 'ନବମ (9)' : 'Class 9'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setRegClass(10)}
-                            className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                              regClass === 10 ? 'bg-white text-blue-950 shadow-sm' : 'text-slate-600'
-                            }`}
-                          >
-                            {lang === 'or' ? 'ଦଶମ (10)' : 'Class 10'}
                           </button>
                         </div>
                       </div>
@@ -447,7 +701,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
                           value={regRoll}
                           onChange={(e) => setRegRoll(e.target.value)}
                           placeholder="e.g., 14"
-                          className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
+                          className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-mono-num text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
                         />
                       </div>
 
@@ -463,9 +717,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
                           value={regMobile}
                           onChange={(e) => setRegMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
                           placeholder="10-digit mobile"
-                          className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
+                          className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-mono-num text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
                         />
                       </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        {t('addressLabel')}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={regAddress}
+                        onChange={(e) => setRegAddress(e.target.value)}
+                        placeholder={lang === 'or' ? 'ଗ୍ରାମ, ପୋଷ୍ଟ, ଜିଲ୍ଲା' : 'Village / Post / Block'}
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/15"
+                      />
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -501,7 +769,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ lang, logoUrl, onToggleLang,
 
                     <button
                       type="submit"
-                      disabled={loading}
+                      disabled={loading || !regPhoto}
                       className="w-full min-h-[48px] rounded-xl bg-blue-900 text-white text-sm font-semibold hover:bg-blue-800 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
                     >
                       <UserPlus className="w-4 h-4" />
