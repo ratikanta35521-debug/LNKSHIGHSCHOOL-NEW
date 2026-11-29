@@ -10,6 +10,7 @@ import {
   Shield,
   FileText,
   Phone,
+  GraduationCap,
 } from 'lucide-react';
 import { ASSETS, formatShortDate, getSubjectLabel } from '../constants';
 import { createTranslator } from '../i18n';
@@ -21,6 +22,8 @@ import {
   SchoolNotice,
   StudyMaterial,
 } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
+import { PushNotificationToggle } from './PushNotificationToggle';
 
 interface OverviewTabProps {
   user: AuthUser;
@@ -76,12 +79,21 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           <div className="flex flex-wrap gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => onNavigate('results')}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-sm font-bold hover:bg-amber-300 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <GraduationCap className="w-4 h-4" />
+              <span>{isStaff ? t('manageResults') : t('checkExamResult')}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate('academics')}
               className="min-h-[44px] px-4 py-2 rounded-xl bg-white text-blue-950 text-sm font-semibold hover:bg-slate-100 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <BookOpen className="w-4 h-4" />
               <span>{t('navAcademics')}</span>
             </button>
+            <PWAInstallButton label={t('installApp')} variant="outline" lang={lang} />
             {user.role === 'student' && (
               <button
                 type="button"
@@ -96,7 +108,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('owner')}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-sm font-semibold hover:bg-amber-400 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-900/90 border border-white/25 text-white text-sm font-semibold hover:bg-blue-800 transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
                 <Shield className="w-4 h-4" />
                 <span>{t('navOwner')}</span>
@@ -105,6 +117,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Web Push Notifications Subscription Card */}
+      <PushNotificationToggle lang={lang} />
 
       {/* Key Metrics Strip (Tabular Numerals) */}
       <section aria-label={t('quickStats')} className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -162,8 +177,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       </section>
 
       {/* Quick Action Shortcuts */}
-      <section className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
+          { tab: 'results' as PortalTab, icon: GraduationCap, label: t('navResults'), count: lang === 'or' ? 'ମାର୍କସିଟ୍' : 'Marksheet' },
           { tab: 'notices' as PortalTab, icon: Bell, label: t('navNotices'), count: summary?.noticesCount ?? 0 },
           { tab: 'messages' as PortalTab, icon: MessageSquare, label: t('navMessages'), count: summary?.messagesCount ?? 0 },
           { tab: 'teachers' as PortalTab, icon: Phone, label: t('navTeachers'), count: teachersCount },

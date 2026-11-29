@@ -152,10 +152,33 @@ export interface TeacherContact {
   updated_at: string;
 }
 
+export interface SubjectMark {
+  name: string;
+  marks: number;
+  max_marks: number;
+  pass_marks?: number;
+}
+
+export interface ExamResult {
+  id: number;
+  roll_no: string;
+  student_name: string;
+  class_name: 'Class 9' | 'Class 10' | string;
+  exam_name: string;
+  subjects: SubjectMark[];
+  total_marks: number;
+  max_marks: number;
+  percentage: string;
+  grade: string;
+  status: 'PASS' | 'FAIL' | string;
+  created_at: string;
+}
+
 export type PortalTab =
   | 'overview'
   | 'academics'
   | 'notices'
+  | 'results'
   | 'messages'
   | 'gallery'
   | 'quiz'

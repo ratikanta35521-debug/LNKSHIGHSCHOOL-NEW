@@ -4,8 +4,9 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import multer from 'multer';
+import * as webpush from 'web-push';
 import { createServer as createViteServer } from 'vite';
-import { db, dbAll, dbGet, dbRun, initializeDatabase, UPLOAD_DIR } from './server/db.ts';
+import { db, dbAll, dbGet, dbRun, getVapidPublicKey, initializeDatabase, UPLOAD_DIR } from './server/db.ts';
 import {
   cleanText,
   generateSessionToken,
@@ -823,8 +824,24 @@ const handleServeIconImage = asyncHandler(async (req: Request, res: Response) =>
   res.status(404).end();
 });
 
+app.get('/api/icon.png', handleServeIconImage);
 app.get('/api/icon/image', handleServeIconImage);
 app.get('/api/icon/image.png', handleServeIconImage);
+
+// Serve Service Worker (/sw.js) with no-cache so push & offline updates apply immediately
+app.get('/sw.js', (_req: Request, res: Response) => {
+  const pubSw = path.resolve(process.cwd(), 'public', 'sw.js');
+  const distSw = path.resolve(process.cwd(), 'dist', 'sw.js');
+  const target = fs.existsSync(pubSw) ? pubSw : distSw;
+  if (!fs.existsSync(target)) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.sendFile(target);
+});
 
 // Dynamic PWA Web App Manifest backed by Turso `settings` table
 app.get(
@@ -835,40 +852,25 @@ app.get(
     );
     const saved = row?.value?.trim() || '';
 
-    let icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+    let iconSrc = '/api/icon.png';
+    let mimeType = 'image/png';
 
     if (saved && saved.startsWith('data:')) {
       const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,/.exec(saved);
-      const mimeType = match ? (match[1] === 'image/jpg' ? 'image/jpeg' : match[1]) : 'image/png';
+      mimeType = match ? (match[1] === 'image/jpg' ? 'image/jpeg' : match[1]) : 'image/png';
       const versionHash = crypto.createHash('sha256').update(saved).digest('hex').slice(0, 12);
-      const iconUrl = `/api/icon/image.png?v=${versionHash}`;
-      icons = [
-        { src: iconUrl, sizes: '192x192', type: mimeType, purpose: 'any' },
-        { src: iconUrl, sizes: '512x512', type: mimeType, purpose: 'any' },
-        { src: iconUrl, sizes: '192x192', type: mimeType, purpose: 'maskable' },
-        { src: iconUrl, sizes: '512x512', type: mimeType, purpose: 'maskable' },
-      ];
+      iconSrc = `/api/icon.png?v=${versionHash}`;
     } else if (saved && isValidHttpUrl(saved)) {
-      const lower = saved.toLowerCase();
-      const mimeType = lower.endsWith('.webp')
-        ? 'image/webp'
-        : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-        ? 'image/jpeg'
-        : 'image/png';
-      icons = [
-        { src: saved, sizes: '192x192', type: mimeType, purpose: 'any' },
-        { src: saved, sizes: '512x512', type: mimeType, purpose: 'any' },
-        { src: saved, sizes: '192x192', type: mimeType, purpose: 'maskable' },
-        { src: saved, sizes: '512x512', type: mimeType, purpose: 'maskable' },
-      ];
-    } else {
-      icons = [
-        { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-        { src: '/pwa-maskable-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-        { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-      ];
+      const versionHash = crypto.createHash('sha256').update(saved).digest('hex').slice(0, 12);
+      iconSrc = `/api/icon.png?v=${versionHash}`;
     }
+
+    const icons = [
+      { src: iconSrc, sizes: '192x192', type: mimeType, purpose: 'any' },
+      { src: iconSrc, sizes: '512x512', type: mimeType, purpose: 'any' },
+      { src: iconSrc, sizes: '192x192', type: mimeType, purpose: 'maskable' },
+      { src: iconSrc, sizes: '512x512', type: mimeType, purpose: 'maskable' },
+    ];
 
     const manifest = {
       id: '/',
@@ -891,6 +893,641 @@ app.get(
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     res.json(manifest);
+  })
+);
+
+// ============================================================================
+// WEB PUSH NOTIFICATIONS (Turso `push_subscriptions` + auto-generated VAPID)
+// ============================================================================
+function isValidPushEndpoint(endpoint: unknown): endpoint is string {
+  if (typeof endpoint !== 'string' || endpoint.length < 12 || endpoint.length > 2000) return false;
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function sendPushToAllSubscribers(payload: {
+  title: string;
+  body: string;
+  url: string;
+  tag?: string;
+}): Promise<void> {
+  try {
+    const rows = await dbAll<{ endpoint: string; keys: string }>(
+      'SELECT endpoint, keys FROM push_subscriptions'
+    );
+    if (rows.length === 0) return;
+
+    const message = JSON.stringify({
+      title: payload.title,
+      body: payload.body,
+      icon: '/api/icon.png',
+      badge: '/api/icon.png',
+      url: payload.url || '/',
+      tag: payload.tag || 'lnks-portal-alert',
+    });
+
+    await Promise.allSettled(
+      rows.map(async (row) => {
+        try {
+          const parsedKeys = JSON.parse(row.keys) as { p256dh: string; auth: string };
+          if (!parsedKeys?.p256dh || !parsedKeys?.auth) return;
+          await webpush.sendNotification(
+            { endpoint: row.endpoint, keys: parsedKeys },
+            message,
+            { TTL: 86400 }
+          );
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if (statusCode === 404 || statusCode === 410) {
+            await dbRun('DELETE FROM push_subscriptions WHERE endpoint = ?', [row.endpoint]).catch(() => {});
+          }
+        }
+      })
+    );
+  } catch {
+    // Non-blocking: push dispatch errors never break portal uploads
+  }
+}
+
+app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
+  const publicKey = getVapidPublicKey();
+  if (!publicKey) {
+    res.status(503).json({ error: 'Push notifications are initializing.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ publicKey });
+});
+
+app.post(
+  '/api/push/subscribe',
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const sub = req.body?.subscription || req.body;
+    const endpoint = sub?.endpoint;
+    const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+    const auth = typeof sub?.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+
+    if (!isValidPushEndpoint(endpoint) || !p256dh || !auth || p256dh.length > 300 || auth.length > 300) {
+      res.status(400).json({ error: 'Invalid push subscription payload.' });
+      return;
+    }
+
+    const keysJson = JSON.stringify({ p256dh, auth });
+    const now = new Date().toISOString();
+    await dbRun(
+      `INSERT INTO push_subscriptions (endpoint, keys, user_role, user_id, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET keys = excluded.keys, user_role = excluded.user_role, user_id = excluded.user_id`,
+      [endpoint, keysJson, req.user!.role, req.user!.id, now]
+    );
+
+    res.status(201).json({ ok: true });
+  })
+);
+
+app.post(
+  '/api/push/unsubscribe',
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    if (endpoint) {
+      await dbRun('DELETE FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
+    }
+    res.json({ ok: true });
+  })
+);
+
+// ============================================================================
+// ONLINE EXAM RESULT CHECKER & PRINTABLE MARKSHEET (Turso `results` table)
+// ============================================================================
+interface SubjectMarkInput {
+  name: string;
+  marks: number;
+  max_marks: number;
+  pass_marks?: number;
+}
+
+function normalizeClassName(raw: unknown): 'Class 9' | 'Class 10' | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === '9' || s === 'class 9' || s === 'ix' || s === 'class ix') return 'Class 9';
+  if (s === '10' || s === 'class 10' || s === 'x' || s === 'class x') return 'Class 10';
+  return null;
+}
+
+function calculateGradeFromPercentage(pct: number, failedAnySubject: boolean): { grade: string; status: 'PASS' | 'FAIL' } {
+  if (failedAnySubject || pct < 33) return { grade: 'F', status: 'FAIL' };
+  if (pct >= 90) return { grade: 'A1', status: 'PASS' };
+  if (pct >= 80) return { grade: 'A2', status: 'PASS' };
+  if (pct >= 70) return { grade: 'B1', status: 'PASS' };
+  if (pct >= 60) return { grade: 'B2', status: 'PASS' };
+  if (pct >= 50) return { grade: 'C', status: 'PASS' };
+  return { grade: 'D', status: 'PASS' };
+}
+
+function computeResultSummary(rawSubjects: unknown): {
+  subjects: SubjectMarkInput[];
+  total_marks: number;
+  max_marks: number;
+  percentage: string;
+  grade: string;
+  status: 'PASS' | 'FAIL';
+} | null {
+  if (!Array.isArray(rawSubjects) || rawSubjects.length === 0) return null;
+
+  const subjects: SubjectMarkInput[] = [];
+  let totalMarks = 0;
+  let maxMarks = 0;
+  let failedAny = false;
+
+  for (const item of rawSubjects) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = cleanText(obj.name, 80);
+    const marks = Math.round(Number(obj.marks));
+    const max = Math.round(Number(obj.max_marks ?? 100));
+    const pass =
+      obj.pass_marks !== undefined && obj.pass_marks !== ''
+        ? Math.round(Number(obj.pass_marks))
+        : Math.ceil(max * 0.33);
+
+    if (!name || !Number.isFinite(marks) || !Number.isFinite(max) || max <= 0 || marks < 0 || marks > max) {
+      return null;
+    }
+    subjects.push({ name, marks, max_marks: max, pass_marks: pass });
+    totalMarks += marks;
+    maxMarks += max;
+    if (marks < pass) failedAny = true;
+  }
+
+  if (subjects.length === 0 || maxMarks <= 0) return null;
+  const pctNum = (totalMarks / maxMarks) * 100;
+  const percentage = `${pctNum.toFixed(2)}%`;
+  const { grade, status } = calculateGradeFromPercentage(pctNum, failedAny);
+
+  return { subjects, total_marks: totalMarks, max_marks: maxMarks, percentage, grade, status };
+}
+
+function formatResultRow(row: Record<string, unknown>) {
+  let subjects: SubjectMarkInput[] = [];
+  try {
+    subjects = JSON.parse(String(row.subjects_json || '[]')) as SubjectMarkInput[];
+  } catch {
+    subjects = [];
+  }
+  return {
+    id: Number(row.id),
+    roll_no: String(row.roll_no),
+    student_name: String(row.student_name),
+    class_name: String(row.class_name),
+    exam_name: String(row.exam_name),
+    subjects,
+    total_marks: Number(row.total_marks),
+    max_marks: Number(row.max_marks),
+    percentage: String(row.percentage),
+    grade: String(row.grade),
+    status: String(row.status),
+    created_at: String(row.created_at),
+  };
+}
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+// Distinct available exam names for Student Result Checker dropdown
+app.get(
+  '/api/results/exams',
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const className = req.query.class_name ? normalizeClassName(req.query.class_name) : null;
+    const rows = className
+      ? await dbAll<{ exam_name: string }>(
+          'SELECT DISTINCT exam_name FROM results WHERE class_name = ? ORDER BY exam_name ASC',
+          [className]
+        )
+      : await dbAll<{ exam_name: string }>(
+          'SELECT DISTINCT exam_name FROM results ORDER BY exam_name ASC'
+        );
+    res.json({ exams: rows.map((r) => r.exam_name) });
+  })
+);
+
+// Student Result Checker (by Class + Exam Name + Roll Number)
+app.get(
+  '/api/results/check',
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const className = normalizeClassName(req.query.class_name);
+    const examName = cleanText(req.query.exam_name, 120);
+    const rollNo = cleanText(req.query.roll_no, 40);
+
+    if (!className || !examName || !rollNo) {
+      res.status(400).json({ error: 'Please select Class, Exam Name, and enter Roll Number.' });
+      return;
+    }
+
+    const row = await dbGet<Record<string, unknown>>(
+      `SELECT * FROM results
+       WHERE class_name = ? AND LOWER(exam_name) = LOWER(?) AND LOWER(roll_no) = LOWER(?)
+       ORDER BY id DESC LIMIT 1`,
+      [className, examName, rollNo]
+    );
+
+    if (!row) {
+      res.status(404).json({
+        error: `No marksheet found for ${className}, Roll No. "${rollNo}" in "${examName}".`,
+      });
+      return;
+    }
+
+    res.json({ result: formatResultRow(row) });
+  })
+);
+
+// List all results (Owner & Admin Only)
+app.get(
+  '/api/results',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const className = req.query.class_name ? normalizeClassName(req.query.class_name) : null;
+    const examName = cleanText(req.query.exam_name, 120);
+    const search = cleanText(req.query.search, 100).toLowerCase();
+
+    let query = 'SELECT * FROM results WHERE 1=1';
+    const params: Array<string | number> = [];
+
+    if (className) {
+      query += ' AND class_name = ?';
+      params.push(className);
+    }
+    if (examName) {
+      query += ' AND exam_name = ?';
+      params.push(examName);
+    }
+    if (search) {
+      query += ' AND (LOWER(student_name) LIKE ? OR LOWER(roll_no) LIKE ? OR LOWER(exam_name) LIKE ?)';
+      const p = `%${search}%`;
+      params.push(p, p, p);
+    }
+    query += ' ORDER BY created_at DESC, id DESC';
+
+    const rows = await dbAll<Record<string, unknown>>(query, params);
+    res.json({ results: rows.map(formatResultRow) });
+  })
+);
+
+// Add / Publish a Student Result (Owner & Admin Only)
+app.post(
+  '/api/results',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const className = normalizeClassName(req.body?.class_name);
+    const examName = cleanText(req.body?.exam_name, 120);
+    const rollNo = cleanText(req.body?.roll_no, 40);
+    const studentName = cleanText(req.body?.student_name, 100);
+    const computed = computeResultSummary(req.body?.subjects);
+
+    if (!className) {
+      res.status(400).json({ error: 'Class must be Class 9 or Class 10.' });
+      return;
+    }
+    if (!examName || !rollNo || studentName.length < 2) {
+      res.status(400).json({ error: 'Exam name, Roll Number, and Student Name are required.' });
+      return;
+    }
+    if (!computed) {
+      res.status(400).json({ error: 'Please provide valid subject marks (0 up to max marks).' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const existing = await dbGet<{ id: number }>(
+      `SELECT id FROM results WHERE class_name = ? AND LOWER(exam_name) = LOWER(?) AND LOWER(roll_no) = LOWER(?)`,
+      [className, examName, rollNo]
+    );
+
+    let resultId: number;
+    if (existing) {
+      await dbRun(
+        `UPDATE results
+         SET student_name = ?, subjects_json = ?, total_marks = ?, max_marks = ?, percentage = ?, grade = ?, status = ?, created_at = ?
+         WHERE id = ?`,
+        [
+          studentName,
+          JSON.stringify(computed.subjects),
+          computed.total_marks,
+          computed.max_marks,
+          computed.percentage,
+          computed.grade,
+          computed.status,
+          now,
+          existing.id,
+        ]
+      );
+      resultId = existing.id;
+    } else {
+      const inserted = await dbRun(
+        `INSERT INTO results (
+          roll_no, student_name, class_name, exam_name, subjects_json,
+          total_marks, max_marks, percentage, grade, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          rollNo,
+          studentName,
+          className,
+          examName,
+          JSON.stringify(computed.subjects),
+          computed.total_marks,
+          computed.max_marks,
+          computed.percentage,
+          computed.grade,
+          computed.status,
+          now,
+        ]
+      );
+      resultId = inserted.lastInsertRowid;
+    }
+
+    const row = await dbGet<Record<string, unknown>>('SELECT * FROM results WHERE id = ?', [resultId]);
+    if (req.body?.notify_students) {
+      void sendPushToAllSubscribers({
+        title: `${className} Exam Result Published`,
+        body: `${examName} results are now available. Check your digital marksheet.`,
+        url: '/?tab=results',
+        tag: `lnks-result-${className}`,
+      });
+    }
+    res.status(201).json({ result: formatResultRow(row!) });
+  })
+);
+
+// Update a Student Result (Owner & Admin Only)
+app.put(
+  '/api/results/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const existing = await dbGet<Record<string, unknown>>('SELECT * FROM results WHERE id = ?', [id]);
+    if (!existing) {
+      res.status(404).json({ error: 'Result record not found.' });
+      return;
+    }
+
+    const className = req.body?.class_name ? normalizeClassName(req.body.class_name) : (String(existing.class_name) as 'Class 9' | 'Class 10');
+    const examName = cleanText(req.body?.exam_name, 120) || String(existing.exam_name);
+    const rollNo = cleanText(req.body?.roll_no, 40) || String(existing.roll_no);
+    const studentName = cleanText(req.body?.student_name, 100) || String(existing.student_name);
+    const computed = computeResultSummary(req.body?.subjects);
+
+    if (!className || !computed) {
+      res.status(400).json({ error: 'Please provide valid Class (9 or 10) and subject marks.' });
+      return;
+    }
+
+    await dbRun(
+      `UPDATE results
+       SET roll_no = ?, student_name = ?, class_name = ?, exam_name = ?,
+           subjects_json = ?, total_marks = ?, max_marks = ?, percentage = ?, grade = ?, status = ?
+       WHERE id = ?`,
+      [
+        rollNo,
+        studentName,
+        className,
+        examName,
+        JSON.stringify(computed.subjects),
+        computed.total_marks,
+        computed.max_marks,
+        computed.percentage,
+        computed.grade,
+        computed.status,
+        id,
+      ]
+    );
+
+    const updated = await dbGet<Record<string, unknown>>('SELECT * FROM results WHERE id = ?', [id]);
+    res.json({ result: formatResultRow(updated!) });
+  })
+);
+
+// Delete a Student Result (Owner & Admin Only)
+app.delete(
+  '/api/results/:id',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const del = await dbRun('DELETE FROM results WHERE id = ?', [id]);
+    if (del.changes === 0) {
+      res.status(404).json({ error: 'Result record not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  })
+);
+
+// Bulk Upload Results via CSV or JSON (Owner & Admin Only)
+app.post(
+  '/api/results/bulk',
+  requireAuth,
+  requireStaff,
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const defaultClass = req.body?.class_name ? normalizeClassName(req.body.class_name) : null;
+    const defaultExam = cleanText(req.body?.exam_name, 120);
+    const records: Array<{
+      roll_no: string;
+      student_name: string;
+      class_name: 'Class 9' | 'Class 10';
+      exam_name: string;
+      subjects: SubjectMarkInput[];
+    }> = [];
+
+    if (Array.isArray(req.body?.results)) {
+      for (const item of req.body.results) {
+        const cls = normalizeClassName(item?.class_name ?? defaultClass);
+        const ex = cleanText(item?.exam_name || defaultExam, 120);
+        const roll = cleanText(item?.roll_no, 40);
+        const name = cleanText(item?.student_name, 100);
+        if (cls && ex && roll && name && Array.isArray(item?.subjects)) {
+          records.push({ roll_no: roll, student_name: name, class_name: cls, exam_name: ex, subjects: item.subjects });
+        }
+      }
+    } else if (typeof req.body?.csv === 'string' && req.body.csv.trim()) {
+      const lines = req.body.csv
+        .split(/\r?\n/)
+        .map((l: string) => l.trim())
+        .filter((l: string) => l.length > 0);
+      if (lines.length < 2) {
+        res.status(400).json({ error: 'CSV must include a header row and at least one student row.' });
+        return;
+      }
+      const headers = parseCsvLine(lines[0]);
+      const lowerHeaders = headers.map((h) => h.toLowerCase().replace(/\s+/g, '_'));
+      const rollIdx = lowerHeaders.findIndex((h) => h === 'roll_no' || h === 'roll_number' || h === 'roll');
+      const nameIdx = lowerHeaders.findIndex((h) => h === 'student_name' || h === 'full_name' || h === 'name');
+      const classIdx = lowerHeaders.findIndex((h) => h === 'class_name' || h === 'class');
+      const examIdx = lowerHeaders.findIndex((h) => h === 'exam_name' || h === 'exam');
+
+      if (rollIdx === -1 || nameIdx === -1) {
+        res.status(400).json({ error: 'CSV header must include roll_no and student_name columns.' });
+        return;
+      }
+
+      const reservedIndices = new Set([rollIdx, nameIdx, classIdx, examIdx].filter((idx) => idx >= 0));
+
+      for (let i = 1; i < lines.length; i++) {
+        const cols = parseCsvLine(lines[i]);
+        const roll = cleanText(cols[rollIdx], 40);
+        const name = cleanText(cols[nameIdx], 100);
+        const cls = normalizeClassName(classIdx >= 0 ? cols[classIdx] : defaultClass);
+        const ex = cleanText(examIdx >= 0 && cols[examIdx] ? cols[examIdx] : defaultExam, 120);
+        if (!roll || !name || !cls || !ex) continue;
+
+        const subjects: SubjectMarkInput[] = [];
+        for (let c = 0; c < headers.length; c++) {
+          if (reservedIndices.has(c)) continue;
+          const cell = (cols[c] || '').trim();
+          if (!cell) continue;
+          let marks = 0;
+          let maxMarks = 100;
+          if (cell.includes('/')) {
+            const [mPart, maxPart] = cell.split('/');
+            marks = Number(mPart);
+            maxMarks = Number(maxPart) || 100;
+          } else {
+            marks = Number(cell);
+          }
+          if (Number.isFinite(marks) && marks >= 0 && marks <= maxMarks) {
+            subjects.push({ name: cleanText(headers[c], 80), marks, max_marks: maxMarks });
+          }
+        }
+        if (subjects.length > 0) {
+          records.push({ roll_no: roll, student_name: name, class_name: cls, exam_name: ex, subjects });
+        }
+      }
+    } else {
+      res.status(400).json({ error: 'Provide either a CSV string or a JSON results array.' });
+      return;
+    }
+
+    if (records.length === 0) {
+      res.status(400).json({ error: 'No valid student result rows found in upload.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    let imported = 0;
+    let skipped = 0;
+    const tx = await db.transaction('write');
+    try {
+      for (const rec of records) {
+        const computed = computeResultSummary(rec.subjects);
+        if (!computed) {
+          skipped++;
+          continue;
+        }
+        const existingRes = await tx.execute({
+          sql: 'SELECT id FROM results WHERE class_name = ? AND LOWER(exam_name) = LOWER(?) AND LOWER(roll_no) = LOWER(?)',
+          args: [rec.class_name, rec.exam_name, rec.roll_no],
+        });
+        if (existingRes.rows.length > 0) {
+          await tx.execute({
+            sql: `UPDATE results
+                  SET student_name = ?, subjects_json = ?, total_marks = ?, max_marks = ?, percentage = ?, grade = ?, status = ?, created_at = ?
+                  WHERE id = ?`,
+            args: [
+              rec.student_name,
+              JSON.stringify(computed.subjects),
+              computed.total_marks,
+              computed.max_marks,
+              computed.percentage,
+              computed.grade,
+              computed.status,
+              now,
+              Number(existingRes.rows[0].id),
+            ],
+          });
+        } else {
+          await tx.execute({
+            sql: `INSERT INTO results (
+                    roll_no, student_name, class_name, exam_name, subjects_json,
+                    total_marks, max_marks, percentage, grade, status, created_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              rec.roll_no,
+              rec.student_name,
+              rec.class_name,
+              rec.exam_name,
+              JSON.stringify(computed.subjects),
+              computed.total_marks,
+              computed.max_marks,
+              computed.percentage,
+              computed.grade,
+              computed.status,
+              now,
+            ],
+          });
+        }
+        imported++;
+      }
+      await tx.commit();
+    } catch (err: unknown) {
+      await tx.rollback();
+      const message = err instanceof Error ? err.message : 'Bulk upload failed';
+      res.status(400).json({ error: message });
+      return;
+    }
+
+    if (req.body?.notify_students && imported > 0) {
+      void sendPushToAllSubscribers({
+        title: 'Exam Results Published — L.N.K.S High School',
+        body: `${imported} student marksheets have been published. Check your result now.`,
+        url: '/?tab=results',
+        tag: 'lnks-results-bulk',
+      });
+    }
+
+    res.status(201).json({ ok: true, imported, skipped });
   })
 );
 
@@ -1201,6 +1838,12 @@ app.post(
     );
 
     const created = await dbGet('SELECT * FROM materials WHERE id = ?', [result.lastInsertRowid]);
+    void sendPushToAllSubscribers({
+      title: `New Class ${classLevel} ${resourceType === 'pdf' ? 'PDF Notes' : resourceType === 'photo' ? 'Study Photo' : 'Study Document'}`,
+      body: title,
+      url: '/?tab=academics',
+      tag: `lnks-material-${result.lastInsertRowid}`,
+    });
     res.status(201).json({ material: created });
   })
 );
@@ -1370,6 +2013,12 @@ app.post(
     );
 
     const created = await dbGet('SELECT * FROM notices WHERE id = ?', [result.lastInsertRowid]);
+    void sendPushToAllSubscribers({
+      title: `New Notice: ${title}`,
+      body: content.slice(0, 140),
+      url: '/?tab=notices',
+      tag: `lnks-notice-${result.lastInsertRowid}`,
+    });
     res.status(201).json({ notice: created });
   })
 );
@@ -1496,6 +2145,12 @@ app.post(
     );
 
     const created = await dbGet('SELECT * FROM gallery WHERE id = ?', [result.lastInsertRowid]);
+    void sendPushToAllSubscribers({
+      title: 'New Photo in School Gallery',
+      body: title,
+      url: '/?tab=gallery',
+      tag: `lnks-gallery-${result.lastInsertRowid}`,
+    });
     res.status(201).json({ photo: created });
   })
 );
@@ -2305,7 +2960,7 @@ app.get(
   requireAuth,
   requireSuperOwner,
   asyncHandler(async (_req: AuthedRequest, res: Response) => {
-    const [students, adminSlots, materials, notices, gallery, messages, messageReplies, quizQuestions, teachers] =
+    const [students, adminSlots, materials, notices, gallery, messages, messageReplies, quizQuestions, teachers, results] =
       await Promise.all([
         dbAll('SELECT id, reg_code, full_name, gender, class_level, roll_number, mobile, is_active, created_at FROM students'),
         dbAll('SELECT slot_number, name, login_id, is_active, assigned_at, updated_at FROM admin_slots ORDER BY slot_number ASC'),
@@ -2316,10 +2971,11 @@ app.get(
         dbAll('SELECT * FROM message_replies'),
         dbAll('SELECT * FROM quiz_questions'),
         dbAll('SELECT * FROM teachers'),
+        dbAll('SELECT * FROM results'),
       ]);
 
     const backup = {
-      schema_version: '1.1',
+      schema_version: '1.2',
       school: 'L.N.K.S HIGH SCHOOL',
       exported_at: new Date().toISOString(),
       data: {
@@ -2332,6 +2988,7 @@ app.get(
         message_replies: messageReplies,
         quiz_questions: quizQuestions,
         teachers,
+        results,
       },
     };
 

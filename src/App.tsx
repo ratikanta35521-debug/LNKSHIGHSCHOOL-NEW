@@ -9,6 +9,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { OverviewTab } from './components/OverviewTab';
 import { OwnerConsoleTab } from './components/OwnerConsoleTab';
 import { QuizTab } from './components/QuizTab';
+import { ResultsTab } from './components/ResultsTab';
 import { StudentIdCardTab } from './components/StudentIdCardTab';
 import { TeachersTab } from './components/TeachersTab';
 import { ASSETS } from './constants';
@@ -45,7 +46,29 @@ export default function App() {
   });
   const [user, setUser] = useState<AuthUser | null>(() => loadCachedUserProfile());
   const [checkingSession, setCheckingSession] = useState(true);
-  const [activeTab, setActiveTab] = useState<PortalTab>('overview');
+  const [activeTab, setActiveTab] = useState<PortalTab>(() => {
+    try {
+      const requested = new URLSearchParams(window.location.search).get('tab');
+      const allowed: PortalTab[] = [
+        'overview',
+        'academics',
+        'notices',
+        'results',
+        'messages',
+        'gallery',
+        'quiz',
+        'teachers',
+        'idcard',
+        'owner',
+      ];
+      if (requested && allowed.includes(requested as PortalTab)) {
+        return requested as PortalTab;
+      }
+    } catch {
+      // Ignore URL parse errors
+    }
+    return 'overview';
+  });
   const [logoUrl, setLogoUrl] = useState<string>(ASSETS.crest);
 
   // Shared portal data
@@ -286,6 +309,10 @@ export default function App() {
                 notices={notices}
                 onRefresh={refreshPortalData}
               />
+            )}
+
+            {activeTab === 'results' && (
+              <ResultsTab user={user} lang={lang} logoUrl={logoUrl} />
             )}
 
             {activeTab === 'messages' && (

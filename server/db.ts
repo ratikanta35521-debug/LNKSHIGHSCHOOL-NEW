@@ -2,7 +2,14 @@ import { createClient, type Client, type InValue, type Row } from '@libsql/clien
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import * as webpush from 'web-push';
 import { hashPassword, setPersistentSessionSecret } from './security.ts';
+
+let cachedVapidPublicKey = '';
+
+export function getVapidPublicKey(): string {
+  return cachedVapidPublicKey;
+}
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
@@ -297,6 +304,27 @@ const SCHEMA_STATEMENTS: string[] = [
     data_base64 TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    keys TEXT NOT NULL,
+    user_role TEXT,
+    user_id INTEGER,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    roll_no TEXT NOT NULL,
+    student_name TEXT NOT NULL,
+    class_name TEXT NOT NULL,
+    exam_name TEXT NOT NULL,
+    subjects_json TEXT NOT NULL,
+    total_marks INTEGER NOT NULL,
+    max_marks INTEGER NOT NULL,
+    percentage TEXT NOT NULL,
+    grade TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
 ];
 
 export async function initializeDatabase(): Promise<void> {
@@ -336,6 +364,24 @@ export async function initializeDatabase(): Promise<void> {
       [legacyLogo.value]
     );
   }
+
+  // 0c. Auto-generate and permanently store Web Push VAPID keys in Turso `settings` table
+  let vapidPublic = (await dbGet<{ value: string }>("SELECT value FROM settings WHERE key = 'vapid_public_key'"))?.value;
+  let vapidPrivate = (await dbGet<{ value: string }>("SELECT value FROM settings WHERE key = 'vapid_private_key'"))?.value;
+  if (!vapidPublic || !vapidPrivate) {
+    const generatedKeys = webpush.generateVAPIDKeys();
+    await dbRun("INSERT OR IGNORE INTO settings (key, value) VALUES ('vapid_public_key', ?)", [generatedKeys.publicKey]);
+    await dbRun("INSERT OR IGNORE INTO settings (key, value) VALUES ('vapid_private_key', ?)", [generatedKeys.privateKey]);
+    vapidPublic =
+      (await dbGet<{ value: string }>("SELECT value FROM settings WHERE key = 'vapid_public_key'"))?.value ||
+      generatedKeys.publicKey;
+    vapidPrivate =
+      (await dbGet<{ value: string }>("SELECT value FROM settings WHERE key = 'vapid_private_key'"))?.value ||
+      generatedKeys.privateKey;
+  }
+  cachedVapidPublicKey = vapidPublic;
+  const vapidSubject = process.env.VAPID_SUBJECT || 'mailto:office@lnkshighschool.edu.in';
+  webpush.setVapidDetails(vapidSubject, vapidPublic, vapidPrivate);
 
   // 1. Seed Super Owner if missing
   const ownerRow = await dbGet<{ id: number }>('SELECT id FROM owner WHERE id = 1');
@@ -828,6 +874,66 @@ export async function initializeDatabase(): Promise<void> {
         [t[0], t[1], t[2], t[3], t[4], now]
       );
     }
+  }
+
+  // 9. Seed Sample Class 9 & Class 10 Results if empty (so students & admins can test marksheet immediately)
+  const resultCountRow = await dbGet<{ c: number }>('SELECT COUNT(*) as c FROM results');
+  if (!resultCountRow || resultCountRow.c === 0) {
+    const sampleClass10Subjects = [
+      { name: 'Mathematics', marks: 92, max_marks: 100, pass_marks: 33 },
+      { name: 'Physical Science', marks: 88, max_marks: 100, pass_marks: 33 },
+      { name: 'Life Science', marks: 85, max_marks: 100, pass_marks: 33 },
+      { name: 'English', marks: 84, max_marks: 100, pass_marks: 33 },
+      { name: 'MIL Odia', marks: 91, max_marks: 100, pass_marks: 33 },
+      { name: 'Sanskrit', marks: 89, max_marks: 100, pass_marks: 33 },
+      { name: 'History & Political Science', marks: 82, max_marks: 100, pass_marks: 33 },
+      { name: 'Geography', marks: 86, max_marks: 100, pass_marks: 33 },
+    ];
+    await dbRun(
+      `INSERT INTO results (roll_no, student_name, class_name, exam_name, subjects_json, total_marks, max_marks, percentage, grade, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        '101',
+        'Aarav Kumar Nayak',
+        'Class 10',
+        'Half-Yearly Examination 2026-27',
+        JSON.stringify(sampleClass10Subjects),
+        697,
+        800,
+        '87.13%',
+        'A2',
+        'PASS',
+        now,
+      ]
+    );
+
+    const sampleClass9Subjects = [
+      { name: 'Mathematics', marks: 86, max_marks: 100, pass_marks: 33 },
+      { name: 'Physical Science', marks: 81, max_marks: 100, pass_marks: 33 },
+      { name: 'Life Science', marks: 89, max_marks: 100, pass_marks: 33 },
+      { name: 'English', marks: 83, max_marks: 100, pass_marks: 33 },
+      { name: 'MIL Odia', marks: 90, max_marks: 100, pass_marks: 33 },
+      { name: 'Sanskrit', marks: 87, max_marks: 100, pass_marks: 33 },
+      { name: 'History & Political Science', marks: 80, max_marks: 100, pass_marks: 33 },
+      { name: 'Geography', marks: 84, max_marks: 100, pass_marks: 33 },
+    ];
+    await dbRun(
+      `INSERT INTO results (roll_no, student_name, class_name, exam_name, subjects_json, total_marks, max_marks, percentage, grade, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        '901',
+        'Subhalaxmi Mohapatra',
+        'Class 9',
+        'Half-Yearly Examination 2026-27',
+        JSON.stringify(sampleClass9Subjects),
+        680,
+        800,
+        '85.00%',
+        'A2',
+        'PASS',
+        now,
+      ]
+    );
   }
 
   console.log(

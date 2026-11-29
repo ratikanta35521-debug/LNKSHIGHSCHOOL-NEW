@@ -5,6 +5,7 @@ import {
   Camera,
   ClipboardCheck,
   Globe,
+  GraduationCap,
   Home,
   IdCard,
   Images,
@@ -105,6 +106,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const navItems: Array<{ id: PortalTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'overview', label: t('navOverview'), icon: Home },
     { id: 'academics', label: t('navAcademics'), icon: BookOpen },
+    { id: 'results', label: t('navResults'), icon: GraduationCap },
     { id: 'notices', label: t('navNotices'), icon: Bell },
     { id: 'messages', label: t('navMessages'), icon: MessageSquare },
     { id: 'teachers', label: t('navTeachers'), icon: Phone },
@@ -119,7 +121,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     navItems.push({ id: 'owner', label: t('navOwner'), icon: Shield });
   }
 
-  const primaryMobileTabs: PortalTab[] = ['overview', 'academics', 'notices', 'messages'];
+  const primaryMobileTabs: PortalTab[] = ['overview', 'academics', 'results', 'notices'];
 
   const roleSubtitle =
     user.role === 'super_owner'
@@ -266,7 +268,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </button>
           </div>
 
-          <PWAInstallButton label={t('installApp')} />
+          <PWAInstallButton label={t('installApp')} lang={lang} />
 
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -301,6 +303,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton label={t('installApp')} compact variant="outline" lang={lang} />
           <button
             type="button"
             onClick={onToggleLang}
@@ -436,7 +439,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </button>
               )}
 
-              <PWAInstallButton label={t('installApp')} />
+              <PWAInstallButton label={t('installApp')} lang={lang} />
 
               <button
                 type="button"
